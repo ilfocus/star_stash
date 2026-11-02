@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>星藏 · 我的 GitHub Star 收藏</title>
+  <meta name="description" content="把你的 GitHub Star 收进私人 stash，按时间、语言和分区浏览。">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23211f1b'/%3E%3Cpath d='M32 13l5.6 11.4 12.6 1.8-9.1 8.9 2.1 12.5L32 41.7 20.8 47.6l2.1-12.5-9.1-8.9 12.6-1.8z' fill='%23f3f0e8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      var t = '';
+      try { t = localStorage.getItem('starstash-theme') || ''; } catch (e) {}
+      if (!t) t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#list">跳到项目列表</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="星藏首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3.2l2.5 5.1 5.6.8-4.1 4 1 5.6-5-2.6-5 2.6 1-5.6-4.1-4 5.6-.8z"/></svg>
+        </span>
+        <span class="brand-word"><b>星藏</b><i>STARSTASH</i></span>
+      </a>
+
+      <div class="search" role="search">
+        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input id="search" type="search" placeholder="搜索收藏…" aria-label="搜索收藏" autocomplete="off" spellcheck="false">
+        <button id="clearSearch" class="search-clear" hidden aria-label="清除搜索">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+        <kbd aria-hidden="true">/</kbd>
+      </div>
+
+      <nav class="top-actions" aria-label="站点操作">
+        <a class="gh-link" href="https://github.com/ilfocus?tab=stars" target="_blank" rel="noreferrer">
+          GitHub Star <span aria-hidden="true">↗</span>
+        </a>
+        <button id="themeToggle" class="icon-btn" aria-label="切换深色模式" title="切换深色模式"></button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="page-head">
+      <div class="head-copy">
+        <p class="eyebrow">A PRIVATE STAR STASH</p>
+        <h1>我的 Star 收藏</h1>
+        <p class="lede">把 star 过的项目收进自己的 stash。共 <b id="headCount">—</b> 个收藏，按星标时间排列，随时回来翻。</p>
+      </div>
+      <dl class="head-stats">
+        <div><dt>收藏</dt><dd id="statCount">—</dd></div>
+        <div><dt>累计星标</dt><dd id="statStars">—</dd></div>
+        <div><dt>语言</dt><dd id="statLangs">—</dd></div>
+        <div><dt>近 7 天</dt><dd id="statWeek">—</dd></div>
+      </dl>
+    </section>
+
+    <div class="layout">
+      <aside class="side side-left" aria-label="筛选">
+        <section class="panel">
+          <h2 class="panel-title">收藏分区</h2>
+          <nav id="groupNav" class="nav-list"></nav>
+          <p class="panel-note">一个项目可以同时归入多个分区</p>
+        </section>
+        <section class="panel">
+          <h2 class="panel-title">按语言</h2>
+          <nav id="langNav" class="nav-list"></nav>
+        </section>
+      </aside>
+
+      <section class="center" aria-label="项目列表">
+        <div class="list-panel" id="listPanel">
+          <div class="toolbar">
+            <div class="tabs" id="sortTabs" role="tablist" aria-label="排序方式"></div>
+            <div class="toolbar-end">
+              <label class="select-wrap">
+                <span class="sr-only">按星标时间筛选</span>
+                <select id="timeFilter">
+                  <option value="all">全部时间</option>
+                  <option value="7">近 7 天</option>
+                  <option value="30">近 30 天</option>
+                  <option value="365">近一年</option>
+                </select>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>
+              </label>
+              <button id="randomBtn" class="ghost-btn" title="从当前筛选中随机翻开一个">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/></svg>
+                <span>随机</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="result-bar">
+            <span id="resultCount">正在整理收藏…</span>
+            <button id="resetFilters" class="text-btn" hidden>清除筛选</button>
+          </div>
+
+          <div id="list" class="repo-list" tabindex="-1"></div>
+
+          <div class="list-foot" id="listFoot" hidden>
+            <button id="loadMore" class="load-btn">再看 60 个</button>
+            <span id="loadHint" class="load-hint"></span>
+          </div>
+
+          <div id="empty" class="empty" hidden>
+            <p class="empty-title">这一格是空的</p>
+            <p class="empty-sub">换个分区、语言，或者清空搜索再看看。</p>
+            <button class="ghost-btn" data-reset>清除全部筛选</button>
+          </div>
+        </div>
+        <p class="list-note">点开任意项目查看完整信息 · 数据快照 <span id="snapshotDate">—</span></p>
+      </section>
+
+      <aside class="side side-right" aria-label="统计">
+        <section class="panel">
+          <h2 class="panel-title">收藏节奏</h2>
+          <p class="rhythm-total"><b id="rhythmTotal">—</b><span>近 12 个月新增 Star</span></p>
+          <div id="rhythmChart" class="rhythm-chart" aria-hidden="true"></div>
+          <div class="rhythm-labels"><span id="rhythmStart"></span><span id="rhythmEnd"></span></div>
+        </section>
+
+        <section class="panel">
+          <h2 class="panel-title">语言分布</h2>
+          <div id="langBars" class="lang-bars"></div>
+        </section>
+
+        <section class="panel about">
+          <h2 class="panel-title">关于这个 stash</h2>
+          <p>这是你的私人 GitHub Star 快照。只读取公开收藏，数据保存在本地，不上传任何地方。</p>
+          <p class="muted">刷新数据：<code>bash scripts/refresh.sh</code></p>
+          <a class="text-link" href="https://github.com/ilfocus?tab=stars" target="_blank" rel="noreferrer">去 GitHub 管理 Star →</a>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>星藏 StarStash · 私人 Star 收藏</span>
+      <span class="footer-friend">
+        <span>友情链接</span>
+        <a href="https://hellogithub.com/" target="_blank" rel="noreferrer">HelloGitHub <span aria-hidden="true">↗</span></a>
+      </span>
+      <span>数据来自 GitHub API · 快照 <span id="footDate">—</span></span>
+    </div>
+  </footer>
+
+  <div class="scrim" id="scrim"></div>
+
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle" aria-hidden="true">
+    <button class="drawer-close" id="drawerClose" aria-label="关闭详情">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+    <div id="drawerBody" class="drawer-body"></div>
+  </aside>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="data/repos.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
