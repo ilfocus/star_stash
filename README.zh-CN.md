@@ -6,7 +6,7 @@
 
 名字取自 `git stash`：先把有用的项目藏起来，需要时再翻出来。界面参考 [HelloGitHub](https://hellogithub.com/) 的三栏信息结构。
 
-![预览](preview.png)
+![预览](preview.zh-CN.png)
 
 ## 打开
 
