@@ -4,17 +4,33 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const BATCH = 60;
 
-  const nf = new Intl.NumberFormat('zh-CN');
-  const rtf = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
+  const StarStash = window.StarStash || {};
+  const i18n = StarStash.i18n;
+  const hasI18n = !!(i18n && typeof i18n.t === 'function' && typeof i18n.getLang === 'function');
+
+  let langStorage = null;
+  try { langStorage = window.localStorage; } catch { langStorage = null; }
+
+  let lang = hasI18n ? i18n.getLang(langStorage) : 'en';
+  const tr = (key, vars) => (hasI18n ? i18n.t(lang, key, vars) : key);
+  const locale = () => (lang === 'zh' ? 'zh-CN' : 'en');
+  let nf = new Intl.NumberFormat(locale());
+  let rtf = new Intl.RelativeTimeFormat(locale(), { numeric: 'auto' });
+
+  function refreshFormatters() {
+    const loc = locale();
+    nf = new Intl.NumberFormat(loc);
+    rtf = new Intl.RelativeTimeFormat(loc, { numeric: 'auto' });
+  }
 
   const SORTS = [
-    { key: 'recent', label: '最近 Star' },
-    { key: 'stars', label: '星数最高' },
-    { key: 'updated', label: '最近更新' },
-    { key: 'oldest', label: '最早 Star' },
+    { key: 'recent', labelKey: 'sortRecent' },
+    { key: 'stars', labelKey: 'sortStars' },
+    { key: 'updated', labelKey: 'sortUpdated' },
+    { key: 'oldest', labelKey: 'sortOldest' },
   ];
 
-  const TIME_LABELS = { all: '全部时间', 7: '近 7 天', 30: '近 30 天', 365: '近一年' };
+  const TIME_KEYS = { all: 'timeAll', 7: 'time7', 30: 'time30', 365: 'time365' };
 
   const LANG_COLORS = {
     Swift: '#f05138', Python: '#3572a5', 'Objective-C': '#438eff', TypeScript: '#3178c6',
@@ -80,8 +96,14 @@
   }
 
   function compact(n) {
-    if (n >= 1e8) return `${(n / 1e8).toFixed(1).replace(/\.0$/, '')} 亿`;
-    if (n >= 1e4) return `${(n / 1e4).toFixed(1).replace(/\.0$/, '')} 万`;
+    if (lang === 'zh') {
+      if (n >= 1e8) return `${(n / 1e8).toFixed(1).replace(/\.0$/, '')} 亿`;
+      if (n >= 1e4) return `${(n / 1e4).toFixed(1).replace(/\.0$/, '')} 万`;
+      return nf.format(n);
+    }
+    if (n >= 1e9) return `${(n / 1e9).toFixed(1).replace(/\.0$/, '')}B`;
+    if (n >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K`;
     return nf.format(n);
   }
 
@@ -96,9 +118,13 @@
   function fullDate(value) {
     const ms = toTime(value);
     if (!Number.isFinite(ms)) return '—';
-    return new Date(ms)
-      .toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
-      .replace(/\//g, '-');
+    const date = new Date(ms);
+    if (lang === 'zh') {
+      return date
+        .toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
+        .replace(/\//g, '-');
+    }
+    return date.toLocaleDateString('en', { year: 'numeric', month: 'short', day: 'numeric' });
   }
 
   function formatReset(resetAt) {
@@ -106,17 +132,20 @@
     if (!Number.isFinite(ms)) return '';
     const date = new Date(ms);
     const now = new Date();
-    const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    const loc = locale();
+    const time = date.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' });
     if (date.toDateString() === now.toDateString()) return time;
-    return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
+    if (lang === 'zh') return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
+    const day = date.toLocaleDateString('en', { month: 'short', day: 'numeric' });
+    return `${day}, ${time}`;
   }
 
   function resetPhrase(resetAt) {
     const ms = toTime(resetAt);
     if (!Number.isFinite(ms)) return '';
-    if (ms <= Date.now()) return 'GitHub 限额已恢复，可点「刷新」重试';
+    if (ms <= Date.now()) return tr('resetPhraseRecovered');
     const when = formatReset(ms);
-    return when ? `GitHub 限额约在 ${when} 恢复` : '';
+    return when ? tr('resetPhraseAt', { when }) : '';
   }
 
   function relTime(iso) {
@@ -131,7 +160,7 @@
     for (const [unit, ms] of units) {
       if (abs >= ms) return rtf.format(Math.round(diff / ms), unit);
     }
-    return '刚刚';
+    return tr('justNow');
   }
 
   function langColor(name) {
@@ -153,11 +182,11 @@
 
   // ---------- modules ----------
 
-  const StarStash = window.StarStash || {};
   const classify = StarStash.classify;
   const github = StarStash.github;
   const cacheMod = StarStash.cache;
   const modulesReady = !!(
+    hasI18n &&
     classify && typeof classify.buildData === 'function' &&
     github && typeof github.fetchStars === 'function' && typeof github.parseUsername === 'function' &&
     cacheMod && typeof cacheMod.create === 'function'
@@ -230,6 +259,10 @@
   let requestToken = 0;
   let activeAbort = null;
   let loadingKey = '';
+  let loadingUsername = '';
+  let lastLoadingProgress = null;
+  let refreshUsername = '';
+  let lastRefreshProgress = null;
 
   // ---------- static UI ----------
 
@@ -254,6 +287,7 @@
   const scrim = $('#scrim');
   const toastEl = $('#toast');
   const themeToggle = $('#themeToggle');
+  const langToggle = $('#langToggle');
   const topUserLink = $('#topUserLink');
   const refreshBar = $('#refreshBar');
   const refreshText = $('#refreshText');
@@ -433,18 +467,106 @@
     }
   }
 
+  // ---------- i18n / static UI ----------
+
+  function applyStaticI18n() {
+    if (!hasI18n) return;
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.querySelectorAll('[data-i18n]').forEach((el) => {
+      const key = el.dataset.i18n;
+      if (key) el.textContent = tr(key);
+    });
+    document.querySelectorAll('[data-i18n-attr]').forEach((el) => {
+      const spec = el.dataset.i18nAttr || '';
+      spec.split(',').forEach((pair) => {
+        const idx = pair.indexOf(':');
+        if (idx < 0) return;
+        const attr = pair.slice(0, idx).trim();
+        const key = pair.slice(idx + 1).trim();
+        if (attr && key) el.setAttribute(attr, tr(key));
+      });
+    });
+  }
+
+  function updateLangToggle() {
+    if (!langToggle) return;
+    const next = lang === 'zh' ? 'en' : 'zh';
+    langToggle.textContent = next === 'zh' ? '中文' : 'EN';
+    const label = tr(next === 'zh' ? 'langSwitchToZh' : 'langSwitchToEn');
+    langToggle.setAttribute('aria-label', label);
+    langToggle.title = label;
+  }
+
+  function rerenderCurrentView() {
+    if (!modulesReady) return;
+    if (currentView === 'home') {
+      const errKey = userFormError.dataset.key || '';
+      if (!userFormError.hidden && errKey) userFormError.textContent = tr(errKey);
+      document.title = tr('title');
+      $('#footDate').textContent = '—';
+      renderRecent();
+      return;
+    }
+    if (currentView === 'loading') {
+      const username = loadingUsername || current.username;
+      $('#loadingTitle').textContent = tr('loadingTitleUser', { username });
+      if (lastLoadingProgress) updateLoadingProgress(lastLoadingProgress);
+      else $('#loadingText').textContent = tr('loadingInitial');
+      document.title = tr('docTitleLoading', { username });
+      return;
+    }
+    if (currentView === 'error') {
+      showErrorView(errorState);
+      return;
+    }
+    if (currentView === 'empty') {
+      renderEmpty(current.username);
+      return;
+    }
+    if (currentView === 'loaded') {
+      const wasRefreshing = !refreshBar.hidden;
+      const refreshingUser = refreshUsername;
+      const refreshingProgress = lastRefreshProgress;
+      renderLoaded({ preserveFilters: true, preserveShown: true });
+      if (wasRefreshing) {
+        showRefreshBar(refreshingUser || current.username);
+        if (refreshingProgress) updateRefreshProgress(refreshingProgress);
+      }
+      if (drawer.classList.contains('open') && currentRepo) {
+        const scroll = drawer.scrollTop;
+        renderDrawer(currentRepo);
+        drawer.scrollTop = scroll;
+      }
+    }
+  }
+
+  function setLanguage(next) {
+    const target = next === 'zh' ? 'zh' : 'en';
+    if (target === lang) return;
+    lang = target;
+    if (hasI18n) i18n.setLang(langStorage, lang);
+    refreshFormatters();
+    applyStaticI18n();
+    updateLangToggle();
+    applyTheme(document.documentElement.dataset.theme, false);
+    rerenderCurrentView();
+  }
+
   // ---------- theme ----------
 
   function applyTheme(theme, persist) {
     document.documentElement.dataset.theme = theme;
     themeToggle.innerHTML = theme === 'dark' ? SVG.sun : SVG.moon;
-    const label = theme === 'dark' ? '切换浅色模式' : '切换深色模式';
+    const label = theme === 'dark' ? tr('themeToLight') : tr('themeToDark');
     themeToggle.setAttribute('aria-label', label);
     themeToggle.title = label;
     if (persist) {
       try { localStorage.setItem('starstash-theme', theme); } catch {}
     }
   }
+
+  applyStaticI18n();
+  updateLangToggle();
 
   const storedTheme = (() => {
     try { return localStorage.getItem('starstash-theme'); } catch { return null; }
@@ -457,10 +579,16 @@
     applyTheme(next, true);
   });
 
+  if (langToggle) {
+    langToggle.addEventListener('click', () => {
+      setLanguage(lang === 'zh' ? 'en' : 'zh');
+    });
+  }
+
   if (!modulesReady) {
     setView('error');
-    $('#errorTitle').textContent = '页面没有加载完整';
-    $('#errorText').textContent = '请确认 lib/classify.js、lib/github.js、lib/cache.js 与 app.js 一起加载成功。';
+    $('#errorTitle').textContent = hasI18n ? tr('modulesTitle') : "The page didn't load completely";
+    $('#errorText').textContent = hasI18n ? tr('modulesText') : 'Make sure lib/classify.js, lib/i18n.js, lib/github.js, lib/cache.js, and app.js all loaded.';
     $('#retryBtn').hidden = true;
     $('#errorHomeBtn').hidden = true;
     return;
@@ -516,7 +644,7 @@
     usernameInput.value = '';
     userFormError.hidden = true;
     userFormError.textContent = '';
-    document.title = '星藏 · 浏览 GitHub Star 收藏';
+    document.title = tr('title');
     $('#footDate').textContent = '—';
     renderRecent();
   }
@@ -538,11 +666,15 @@
         const count = Number(item.count);
         const countText = Number.isFinite(count) ? nf.format(count) : '—';
         const savedText = fullDate(item.savedAt);
+        const metaText = tr('recentItemMeta', {
+          count: countText,
+          date: savedText !== '—' ? ` · ${savedText}` : '',
+        });
         return `<a class="recent-item" href="#u=${escapeAttr(encodeURIComponent(name))}">
           <span class="recent-mark" aria-hidden="true">${escapeHTML(name.slice(0, 1).toUpperCase())}</span>
           <span class="recent-main">
             <span class="recent-name">${escapeHTML(name)}</span>
-            <span class="recent-meta">${escapeHTML(countText)} 个收藏${savedText !== '—' ? ` · ${escapeHTML(savedText)}` : ''}</span>
+            <span class="recent-meta">${escapeHTML(metaText)}</span>
           </span>
           <span class="recent-arrow" aria-hidden="true">→</span>
         </a>`;
@@ -554,9 +686,9 @@
     pendingRepo = '';
     hideRefreshBar();
     setView('empty');
-    $('#emptyTitle').textContent = `${username} 还没有公开收藏`;
-    $('#emptyText').textContent = `没有找到 ${username} 的公开 Star 收藏，也可能该用户的资料或收藏设为私密。`;
-    document.title = `${username} · 星藏`;
+    $('#emptyTitle').textContent = tr('emptyTitleUser', { username });
+    $('#emptyText').textContent = tr('emptyTextUser', { username });
+    document.title = tr('docTitleEmpty', { username });
   }
 
   function showErrorView(info) {
@@ -574,7 +706,7 @@
     $('#errorText').textContent = copy.text;
     $('#retryBtn').hidden = code === 'invalid-username' || !info.username;
     $('#errorHomeBtn').hidden = false;
-    document.title = '加载失败 · 星藏';
+    document.title = tr('docTitleError');
   }
 
   function describeError(info) {
@@ -582,38 +714,38 @@
     switch (info.code) {
       case 'invalid-username':
         return {
-          title: '这个用户名不太对',
-          text: '请输入 GitHub 用户名、@用户名，或者 github.com 上的个人主页链接。',
+          title: tr('errInvalidTitle'),
+          text: tr('errInvalidText'),
         };
       case 'not-found':
         return {
-          title: `找不到 ${username} 这个用户`,
-          text: '请检查拼写，或者确认这个 GitHub 账号存在且主页是公开的。',
+          title: tr('errNotFoundTitle', { username }),
+          text: tr('errNotFoundText'),
         };
       case 'rate-limited': {
         const resetMs = toTime(info.resetAt);
-        let text = '未登录的 GitHub API 每个 IP 每小时只能请求 60 次，需要等一段时间才能恢复。可以稍后重试。';
+        let text = tr('errRateText');
         if (Number.isFinite(resetMs)) {
           text = resetMs > Date.now()
-            ? `未登录的 GitHub API 每个 IP 每小时只能请求 60 次，当前限额约在 ${formatReset(resetMs)} 恢复。可以稍后重试。`
-            : '未登录的 GitHub API 每个 IP 每小时只能请求 60 次，限额可能已经恢复，可以重试。';
+            ? tr('errRateTextAt', { when: formatReset(resetMs) })
+            : tr('errRateTextReset');
         }
-        return { title: 'GitHub 接口限额已用完', text };
+        return { title: tr('errRateTitle'), text };
       }
       case 'network':
         return {
-          title: '网络连接失败',
-          text: '没能连上 GitHub，检查一下网络后再试一次。',
+          title: tr('errNetworkTitle'),
+          text: tr('errNetworkText'),
         };
       case 'server':
         return {
-          title: 'GitHub 服务暂时不可用',
-          text: 'GitHub 返回了错误响应，可能只是暂时的，稍等片刻再试。',
+          title: tr('errServerTitle'),
+          text: tr('errServerText'),
         };
       default:
         return {
-          title: '加载失败了',
-          text: '出现了意外错误，请稍后再试。',
+          title: tr('errDefaultTitle'),
+          text: tr('errDefaultText'),
         };
     }
   }
@@ -621,58 +753,65 @@
   function summarizeError(info) {
     switch (info.code) {
       case 'not-found':
-        return '找不到该用户';
+        return tr('errSummaryNotFound');
       case 'rate-limited': {
         const phrase = resetPhrase(info.resetAt);
-        return phrase ? `GitHub 限额已用完，${phrase}` : 'GitHub 限额已用完，请稍后再试';
+        return phrase ? tr('errSummaryRateWith', { phrase }) : tr('errSummaryRate');
       }
       case 'network':
-        return '网络请求失败';
+        return tr('errSummaryNetwork');
       case 'server':
-        return 'GitHub 服务异常';
+        return tr('errSummaryServer');
       case 'invalid-username':
-        return '用户名格式不对';
+        return tr('errSummaryInvalid');
       default:
-        return '请稍后再试';
+        return tr('errSummaryDefault');
     }
   }
 
   function showLoadingView(username) {
     loadingKey = username.toLowerCase();
+    loadingUsername = username;
+    lastLoadingProgress = null;
     hideRefreshBar();
     setView('loading');
-    $('#loadingTitle').textContent = `正在获取 ${username} 的收藏`;
-    $('#loadingText').textContent = '第 1 页 · 已获取 0 个';
-    document.title = `正在加载 ${username} · 星藏`;
+    $('#loadingTitle').textContent = tr('loadingTitleUser', { username });
+    $('#loadingText').textContent = tr('loadingInitial');
+    document.title = tr('docTitleLoading', { username });
   }
 
   function updateLoadingProgress(progress) {
     if (currentView !== 'loading') return;
+    lastLoadingProgress = progress || null;
     const p = progress || {};
     const page = Number(p.page) || 1;
     const total = p.totalPages ? Number(p.totalPages) : null;
     const count = Number(p.count) || 0;
-    const pageText = total ? `第 ${page} / ${total} 页` : `第 ${page} 页`;
-    $('#loadingText').textContent = `${pageText} · 已获取 ${nf.format(count)} 个`;
+    const pageText = total ? tr('loadingPage', { page, total }) : tr('loadingPageSingle', { page });
+    $('#loadingText').textContent = tr('loadingProgress', { page: pageText, count: nf.format(count) });
   }
 
   function showRefreshBar(username) {
-    refreshText.textContent = `正在刷新 ${username} 的收藏…`;
+    refreshUsername = username;
+    lastRefreshProgress = null;
+    refreshText.textContent = tr('refreshTextUser', { username });
     refreshBar.hidden = false;
   }
 
   function updateRefreshProgress(progress) {
     if (refreshBar.hidden) return;
+    lastRefreshProgress = progress || null;
     const p = progress || {};
     const page = Number(p.page) || 1;
     const total = p.totalPages ? Number(p.totalPages) : null;
     const count = Number(p.count) || 0;
-    const pageText = total ? `第 ${page} / ${total} 页` : `第 ${page} 页`;
-    refreshText.textContent = `正在刷新 · ${pageText} · 已获取 ${nf.format(count)} 个`;
+    const pageText = total ? tr('loadingPage', { page, total }) : tr('loadingPageSingle', { page });
+    refreshText.textContent = tr('refreshProgress', { page: pageText, count: nf.format(count) });
   }
 
   function hideRefreshBar() {
     refreshBar.hidden = true;
+    lastRefreshProgress = null;
   }
 
   function renderPartialNotice() {
@@ -680,10 +819,10 @@
       const resetMs = toTime(current.resetAt);
       if (Number.isFinite(resetMs)) {
         partialText.textContent = resetMs > Date.now()
-          ? `只加载了部分收藏 · GitHub 限额约在 ${formatReset(resetMs)} 恢复，稍后可点「刷新」重试。`
-          : '只加载了部分收藏 · GitHub 限额已恢复，可点「刷新」重试。';
+          ? tr('partialResetAt', { when: formatReset(resetMs) })
+          : tr('partialReset');
       } else {
-        partialText.textContent = '只加载了部分收藏 · 请求没有全部完成，稍后可点「刷新」重试。';
+        partialText.textContent = tr('partialIncomplete');
       }
       partialNotice.hidden = false;
     } else {
@@ -696,7 +835,7 @@
     groupMap = new Map();
     const groups = Array.isArray(meta.groups) ? meta.groups : [];
     for (const g of groups) groupMap.set(g.key, g);
-    if (meta.otherCount) groupMap.set('other', { key: 'other', name: '其他', icon: 'other', count: meta.otherCount });
+    if (meta.otherCount) groupMap.set('other', { key: 'other', name: 'Other', icon: 'other', count: meta.otherCount });
   }
 
   function resetUserState() {
@@ -726,7 +865,7 @@
     $('#statStars').textContent = compact(totalStars);
     $('#statLangs').textContent = nf.format(languageCount);
     $('#statWeek').textContent = `+${week}`;
-    search.placeholder = `搜索 ${nf.format(count)} 个收藏…`;
+    search.placeholder = tr('searchPlaceholderCount', { count: nf.format(count) });
 
     const snapshot = fullDate(meta.generatedAt || current.savedAt);
     $('#snapshotDate').textContent = snapshot;
@@ -739,17 +878,21 @@
 
     const aboutLink = $('#aboutGhLink');
     aboutLink.href = ghUrl;
-    aboutLink.textContent = `去 GitHub 查看 @${current.username} 的 Star →`;
+    aboutLink.textContent = tr('aboutGhLinkUser', { username: current.username });
   }
 
   function renderGroupNav() {
     const groups = Array.isArray(meta.groups) ? meta.groups : [];
     const count = Number(meta.count ?? repos.length) || 0;
     const items = [
-      { key: 'all', name: '全部收藏', icon: 'all', count },
-      ...groups.filter((g) => (Number(g.count) || 0) > 0),
+      { key: 'all', name: tr('groupAll'), icon: 'all', count },
+      ...groups
+        .filter((g) => (Number(g.count) || 0) > 0)
+        .map((g) => ({ ...g, name: i18n.groupName(lang, g.key, g.name) })),
     ];
-    if (meta.otherCount) items.push({ key: 'other', name: '其他', icon: 'other', count: meta.otherCount });
+    if (meta.otherCount) {
+      items.push({ key: 'other', name: i18n.groupName(lang, 'other', 'Other'), icon: 'other', count: meta.otherCount });
+    }
 
     groupNav.innerHTML = items
       .map(
@@ -764,14 +907,14 @@
     const topLanguages = Array.isArray(meta.topLanguages) ? meta.topLanguages : [];
     const count = Number(meta.count ?? repos.length) || 0;
     const items = [
-      { name: 'all', label: '全部语言', count },
+      { name: 'all', label: tr('langAll'), count },
       ...topLanguages.map((l) => ({ name: l.name, label: l.name, count: l.count })),
     ];
     langNav.innerHTML = items
       .map((l) =>
         l.name === 'all'
           ? `<button class="nav-item${state.lang === 'all' ? ' active' : ''}" data-lang="all">
-              ${icon('language')}<span class="nav-name">全部语言</span><span class="count">${nf.format(Number(l.count) || 0)}</span>
+              ${icon('language')}<span class="nav-name">${escapeHTML(l.label)}</span><span class="count">${nf.format(Number(l.count) || 0)}</span>
             </button>`
           : `<button class="nav-item${state.lang === l.name ? ' active' : ''}" data-lang="${escapeAttr(l.name)}">
               <span class="lang-dot" style="--dot:${langColor(l.name)}"></span>
@@ -783,7 +926,7 @@
 
   function renderSortTabs() {
     sortTabs.innerHTML = SORTS.map(
-      (s) => `<button class="tab${state.sort === s.key ? ' active' : ''}" role="tab" aria-selected="${state.sort === s.key}" data-sort="${s.key}">${s.label}</button>`,
+      (s) => `<button class="tab${state.sort === s.key ? ' active' : ''}" role="tab" aria-selected="${state.sort === s.key}" data-sort="${s.key}">${escapeHTML(tr(s.labelKey))}</button>`,
     ).join('');
   }
 
@@ -819,7 +962,8 @@
       .map((m) => {
         const h = Math.max(2, Math.round((m.count / max) * 62));
         const cls = m.count === 0 ? '' : m.count === max ? 'has max' : 'has';
-        return `<span class="rhythm-bar ${cls}" style="height:${h}px" title="${m.label} · ${m.count} 个"></span>`;
+        const title = escapeAttr(tr('rhythmBarTitle', { month: m.label, count: nf.format(m.count) }));
+        return `<span class="rhythm-bar ${cls}" style="height:${h}px" title="${title}"></span>`;
       })
       .join('');
     $('#rhythmTotal').textContent = nf.format(months.reduce((sum, m) => sum + m.count, 0));
@@ -833,7 +977,7 @@
     $('#langBars').innerHTML = topLanguages
       .slice(0, 6)
       .map(
-        (l) => `<button class="lang-row" data-lang="${escapeAttr(l.name)}" title="筛选 ${escapeAttr(l.name)}">
+        (l) => `<button class="lang-row" data-lang="${escapeAttr(l.name)}" title="${escapeAttr(tr('langBarTitle', { language: l.name }))}">
           <span class="lang-dot" style="--dot:${langColor(l.name)}"></span>
           <span class="lang-name">${escapeHTML(l.name)}</span>
           <span class="lang-count">${nf.format(Number(l.count) || 0)}</span>
@@ -843,7 +987,7 @@
       .join('');
   }
 
-  function renderLoaded({ preserveFilters = false } = {}) {
+  function renderLoaded({ preserveFilters = false, preserveShown = false } = {}) {
     const data = current.data || {};
     meta = data.meta || {};
     repos = Array.isArray(data.repos) ? data.repos : [];
@@ -852,7 +996,7 @@
     if (!preserveFilters) {
       resetUserState();
     } else {
-      state.shown = BATCH;
+      if (!preserveShown) state.shown = BATCH;
       state.rendered = 0;
       list.innerHTML = '';
       const groups = Array.isArray(meta.groups) ? meta.groups : [];
@@ -867,7 +1011,7 @@
 
     hideRefreshBar();
     setView('loaded');
-    document.title = `${current.username} 的 Star 收藏 · 星藏`;
+    document.title = tr('docTitleUser', { username: current.username });
 
     renderHeaderStats();
     renderGroupNav();
@@ -876,7 +1020,7 @@
     renderRhythm();
     renderLangBars();
     renderPartialNotice();
-    applyFilters(true);
+    applyFilters(!preserveShown);
   }
 
   // ---------- loading / fetching ----------
@@ -999,7 +1143,7 @@
 
         if (refresh && previous && previous.data) {
           current = previous;
-          toast(`刷新失败：${summarizeError(info)}`);
+          toast(tr('refreshFailed', { reason: summarizeError(info) }));
         } else {
           showErrorView(info);
         }
@@ -1018,7 +1162,7 @@
     requestToken++;
     cancelActiveRequest();
     hideRefreshBar();
-    toast('已取消刷新');
+    toast(tr('refreshCancelled'));
   }
 
   function refreshLoaded() {
@@ -1073,7 +1217,8 @@
   }
 
   function tagName(key) {
-    return groupMap.get(key)?.name || key;
+    const fallback = groupMap.get(key)?.name || key;
+    return i18n.groupName(lang, key, fallback);
   }
 
   // ---------- list ----------
@@ -1084,7 +1229,7 @@
     el.dataset.id = repo.id;
     el.tabIndex = 0;
     el.setAttribute('role', 'button');
-    el.setAttribute('aria-label', `查看 ${repo.full_name} 的详情`);
+    el.setAttribute('aria-label', tr('repoAria', { name: repo.full_name }));
 
     const topics = (repo.topics || []).slice(0, 3);
     const metaBits = [];
@@ -1095,12 +1240,12 @@
       );
     }
     metaBits.push(
-      `<span class="starred-at" title="${escapeAttr(fullDate(repo.starred_at))}">${escapeHTML(relTime(repo.starred_at))}收藏</span>`,
+      `<span class="starred-at" title="${escapeAttr(fullDate(repo.starred_at))}">${escapeHTML(tr('starredAt', { time: relTime(repo.starred_at) }))}</span>`,
     );
     for (const t of topics) {
       metaBits.push(`<span class="chip">${escapeHTML(t)}</span>`);
     }
-    if (repo.archived) metaBits.push('<span class="archived-badge">已归档</span>');
+    if (repo.archived) metaBits.push(`<span class="archived-badge">${escapeHTML(tr('archived'))}</span>`);
 
     const avatar = safeUrl(withAvatarSize(repo.avatar));
 
@@ -1114,7 +1259,7 @@
           <h3 class="repo-name"><span class="owner">${escapeHTML(repo.owner)}/</span>${escapeHTML(repo.name)}</h3>
           <span class="repo-stars">${SVG.star}${compact(repo.stars)}</span>
         </div>
-        <p class="repo-desc">${repo.description ? escapeHTML(repo.description) : '<span class="no-desc">暂无简介</span>'}</p>
+        <p class="repo-desc">${repo.description ? escapeHTML(repo.description) : `<span class="no-desc">${escapeHTML(tr('noDesc'))}</span>`}</p>
         <div class="repo-meta">${metaBits.join('')}</div>
       </div>
       <span class="repo-arrow" aria-hidden="true">↗</span>`;
@@ -1126,11 +1271,11 @@
     const parts = [];
     if (state.group !== 'all') parts.push(tagName(state.group));
     if (state.lang !== 'all') parts.push(state.lang);
-    if (state.time !== 'all') parts.push(TIME_LABELS[state.time]);
+    if (state.time !== 'all') parts.push(tr(TIME_KEYS[state.time] || 'timeAll'));
     if (state.q) parts.push(`“${escapeHTML(state.q)}”`);
 
     const prefix = parts.length ? `${parts.join(' · ')} · ` : '';
-    resultCount.innerHTML = `${prefix}<b>${nf.format(filtered.length)}</b> 个收藏`;
+    resultCount.innerHTML = `${prefix}<b>${nf.format(filtered.length)}</b> ${escapeHTML(tr('resultSuffix'))}`;
     resetFilters.hidden = !isFiltered();
   }
 
@@ -1157,8 +1302,11 @@
 
     if (!listFoot.hidden) {
       const remaining = filtered.length - state.rendered;
-      loadMore.textContent = `再看 ${Math.min(BATCH, remaining)} 个`;
-      loadHint.textContent = `已显示 ${nf.format(state.rendered)} / ${nf.format(filtered.length)}`;
+      loadMore.textContent = tr('loadMore', { count: Math.min(BATCH, remaining) });
+      loadHint.textContent = tr('loadHint', {
+        shown: nf.format(state.rendered),
+        total: nf.format(filtered.length),
+      });
     }
 
     summarizeResult();
@@ -1187,12 +1335,7 @@
 
   let drawerHideTimer = null;
 
-  function openRepo(repo, trigger) {
-    if (drawer.classList.contains('open') && currentRepo && currentRepo.id === repo.id) return;
-
-    currentRepo = repo;
-    lastFocus = trigger || document.activeElement;
-
+  function renderDrawer(repo) {
     const homepage = safeUrl(repo.homepage);
     const ghUrl = repoUrl(repo);
     const tags = (repo.tags || []).map((t) => tagName(t));
@@ -1212,14 +1355,14 @@
         </div>
       </div>
 
-      ${repo.archived ? '<p class="archived-note">这个项目已归档，作者不再维护。</p>' : ''}
+      ${repo.archived ? `<p class="archived-note">${escapeHTML(tr('drawerArchived'))}</p>` : ''}
 
-      <p class="dw-desc${repo.description ? '' : ' empty-desc'}">${repo.description ? escapeHTML(repo.description) : '这个项目还没有写简介。'}</p>
+      <p class="dw-desc${repo.description ? '' : ' empty-desc'}">${repo.description ? escapeHTML(repo.description) : escapeHTML(tr('drawerNoDesc'))}</p>
 
       <div class="dw-actions">
-        <a class="btn btn-primary" href="${escapeAttr(ghUrl)}" target="_blank" rel="noreferrer">${SVG.github} 在 GitHub 打开</a>
+        <a class="btn btn-primary" href="${escapeAttr(ghUrl)}" target="_blank" rel="noreferrer">${SVG.github} ${escapeHTML(tr('drawerOpenGh'))}</a>
         ${homepage ? `<a class="btn" href="${escapeAttr(homepage)}" target="_blank" rel="noreferrer">${SVG.external} ${escapeHTML(homepageHost)}</a>` : ''}
-        <button class="btn" type="button" data-copy>${SVG.copy} 复制链接</button>
+        <button class="btn" type="button" data-copy>${SVG.copy} ${escapeHTML(tr('drawerCopyLink'))}</button>
       </div>
 
       <div class="dw-grid">
@@ -1229,21 +1372,30 @@
         <div class="dw-cell"><b>${repo.language ? escapeHTML(repo.language) : '—'}</b><span>LANGUAGE</span></div>
       </div>
 
-      ${tags.length ? `<section class="dw-section"><h3>所属分区</h3><div class="dw-topics">${tags.map((t) => `<span class="chip">${escapeHTML(t)}</span>`).join('')}</div></section>` : ''}
+      ${tags.length ? `<section class="dw-section"><h3>${escapeHTML(tr('drawerGroups'))}</h3><div class="dw-topics">${tags.map((t) => `<span class="chip">${escapeHTML(t)}</span>`).join('')}</div></section>` : ''}
 
-      ${topics.length ? `<section class="dw-section"><h3>Topics</h3><div class="dw-topics">${topics.map((t) => `<span class="chip">${escapeHTML(t)}</span>`).join('')}</div></section>` : ''}
+      ${topics.length ? `<section class="dw-section"><h3>${escapeHTML(tr('drawerTopics'))}</h3><div class="dw-topics">${topics.map((t) => `<span class="chip">${escapeHTML(t)}</span>`).join('')}</div></section>` : ''}
 
       <section class="dw-section">
-        <h3>详情</h3>
+        <h3>${escapeHTML(tr('drawerDetails'))}</h3>
         <dl class="dw-info">
-          <div><dt>收藏于</dt><dd>${escapeHTML(fullDate(repo.starred_at))} <span style="color:var(--faint)">· ${escapeHTML(relTime(repo.starred_at))}</span></dd></div>
-          <div><dt>最近推送</dt><dd>${escapeHTML(fullDate(repo.pushed_at))}</dd></div>
-          <div><dt>创建时间</dt><dd>${escapeHTML(fullDate(repo.created_at))}</dd></div>
-          <div><dt>许可证</dt><dd>${escapeHTML(repo.license || '未标注')}</dd></div>
-          ${homepage ? `<div><dt>主页</dt><dd><a href="${escapeAttr(homepage)}" target="_blank" rel="noreferrer">${escapeHTML(homepageHost)}</a></dd></div>` : ''}
-          <div><dt>仓库</dt><dd><a href="${escapeAttr(ghUrl)}" target="_blank" rel="noreferrer">${escapeHTML(repo.full_name)}</a></dd></div>
+          <div><dt>${escapeHTML(tr('drawerStarredAt'))}</dt><dd>${escapeHTML(fullDate(repo.starred_at))} <span style="color:var(--faint)">· ${escapeHTML(relTime(repo.starred_at))}</span></dd></div>
+          <div><dt>${escapeHTML(tr('drawerPushed'))}</dt><dd>${escapeHTML(fullDate(repo.pushed_at))}</dd></div>
+          <div><dt>${escapeHTML(tr('drawerCreated'))}</dt><dd>${escapeHTML(fullDate(repo.created_at))}</dd></div>
+          <div><dt>${escapeHTML(tr('drawerLicense'))}</dt><dd>${escapeHTML(repo.license || tr('drawerUnlicensed'))}</dd></div>
+          ${homepage ? `<div><dt>${escapeHTML(tr('drawerHomepage'))}</dt><dd><a href="${escapeAttr(homepage)}" target="_blank" rel="noreferrer">${escapeHTML(homepageHost)}</a></dd></div>` : ''}
+          <div><dt>${escapeHTML(tr('drawerRepo'))}</dt><dd><a href="${escapeAttr(ghUrl)}" target="_blank" rel="noreferrer">${escapeHTML(repo.full_name)}</a></dd></div>
         </dl>
       </section>`;
+  }
+
+  function openRepo(repo, trigger) {
+    if (drawer.classList.contains('open') && currentRepo && currentRepo.id === repo.id) return;
+
+    currentRepo = repo;
+    lastFocus = trigger || document.activeElement;
+
+    renderDrawer(repo);
 
     clearTimeout(drawerHideTimer);
     drawer.classList.add('open');
@@ -1307,14 +1459,16 @@
     event.preventDefault();
     const raw = usernameInput.value.trim();
     if (!raw) {
-      userFormError.textContent = '请输入 GitHub 用户名或主页链接。';
+      userFormError.dataset.key = 'formErrorEmpty';
+      userFormError.textContent = tr('formErrorEmpty');
       userFormError.hidden = false;
       usernameInput.focus();
       return;
     }
     const parsed = parseUsernameSafe(raw);
     if (!parsed) {
-      userFormError.textContent = '这不像有效的 GitHub 用户名或主页链接。';
+      userFormError.dataset.key = 'formErrorInvalid';
+      userFormError.textContent = tr('formErrorInvalid');
       userFormError.hidden = false;
       usernameInput.focus();
       return;
@@ -1404,7 +1558,7 @@
 
   $('#randomBtn').addEventListener('click', () => {
     if (!filtered.length) {
-      toast('当前筛选下没有可翻的项目');
+      toast(tr('randomNone'));
       return;
     }
     openRepo(filtered[Math.floor(Math.random() * filtered.length)]);
@@ -1442,7 +1596,7 @@
   drawerBody.addEventListener('click', async (event) => {
     if (!event.target.closest('[data-copy]')) return;
     const ok = await copyText(location.href);
-    toast(ok ? '链接已复制' : '复制失败，请手动复制地址栏');
+    toast(ok ? tr('copied') : tr('copyFailed'));
   });
 
   let searchTimer = null;

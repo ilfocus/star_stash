@@ -1,27 +1,29 @@
-# V1.0 设计：公开收藏浏览器
+English | [简体中文](v1-design.zh-CN.md)
 
-## 约束
+# V1.0 Design: Public Stars Browser
 
-- 纯静态：没有后端、没有构建步骤、没有第三方依赖。
-- 双击 `index.html`（`file://`）也能用，所以只用普通 `<script>`，不用 ES module。
-- 只调用 GitHub 公开接口，不使用任何 token。
-- 仓库里不放任何个人数据。测试数据一律虚构。
-- 沿用现有的纸张质感、深色模式和响应式样式。
+## Constraints
 
-## GitHub 接口
+- Fully static: no backend, no build step, no third-party dependencies.
+- Must work when `index.html` is opened directly (`file://`), so use plain `<script>` tags rather than ES modules.
+- Only the public GitHub API is used, with no token.
+- No personal data is stored in the repository. All test data is fictional.
+- Keep the existing paper texture, dark mode, and responsive styles.
 
-`GET https://api.github.com/users/{username}/starred?per_page=100&page=N`，
-请求头 `Accept: application/vnd.github.star+json`（返回 `{starred_at, repo}`）。
+## GitHub API
 
-- 浏览器可直接跨域调用。
-- 未认证限额：每个 IP 每小时 60 次。所以缓存优先，只有用户点「刷新」才重新拉取。
-- 分页看 `Link` 响应头（`rel="next"` / `rel="last"`），串行请求。
-- 限流：状态 403/429 且 `x-ratelimit-remaining: 0`（`x-ratelimit-reset` 为秒级时间戳），或带 `retry-after`。
-- 404：用户不存在。
+`GET https://api.github.com/users/{username}/starred?per_page=100&page=N`,
+with the header `Accept: application/vnd.github.star+json` (returns `{starred_at, repo}`).
 
-## 模块
+- Browsers can call it cross-origin directly.
+- Unauthenticated limit: 60 requests per hour per IP. So caching comes first; data is only refetched when the user clicks "Refresh".
+- Pagination follows the `Link` response header (`rel="next"` / `rel="last"`), with requests made serially.
+- Rate limiting: status 403/429 with `x-ratelimit-remaining: 0` (`x-ratelimit-reset` is a Unix timestamp in seconds), or a `retry-after` header.
+- 404: the user does not exist.
 
-每个模块挂到 `window.StarStash.<名字>`，同时支持 Node `require`（给测试用）：
+## Modules
+
+Each module attaches to `window.StarStash.<name>` and also supports Node `require` (for tests):
 
 ```js
 (function (root) {
@@ -33,21 +35,21 @@
 })(typeof window !== 'undefined' ? window : globalThis);
 ```
 
-页面加载顺序：`lib/classify.js` → `lib/github.js` → `lib/cache.js` → `app.js`。
+Page load order: `lib/classify.js` → `lib/github.js` → `lib/cache.js` → `app.js`.
 
-### `lib/classify.js`（`StarStash.classify`）
+### `lib/classify.js` (`StarStash.classify`)
 
 ```
-GROUPS                         分区定义 [{key, name, icon, keywords}]
+GROUPS                         Category definitions [{key, name, icon, keywords}]
 buildData(items, {now} = {})   -> {meta, repos}
 ```
 
-- `items`：接口返回的 `{starred_at, repo}` 数组（多页已拼平）。
-- 行为与原 `scripts/build-data.mjs` 一致：按 `repo.id` 去重、关键词分区、按 `starred_at` 倒序、同样的字段。
-- `repo.private === true` 的条目直接丢弃。
-- `meta`：`generatedAt, count, totalStars, languages, topLanguages, starredLast7d, starredLast30d, groups, otherCount, topics`；时间相关值以 `now`（毫秒，默认 `Date.now()`）为基准。
+- `items`: the array of `{starred_at, repo}` returned by the API (with pages already flattened).
+- Same behavior as the former `scripts/build-data.mjs`: deduplicate by `repo.id`, assign categories by keyword, sort by `starred_at` descending, and keep the same fields.
+- Entries with `repo.private === true` are dropped.
+- `meta`: `generatedAt, count, totalStars, languages, topLanguages, starredLast7d, starredLast30d, groups, otherCount, topics`; time-relative values are based on `now` (milliseconds, defaulting to `Date.now()`).
 
-### `lib/github.js`（`StarStash.github`）
+### `lib/github.js` (`StarStash.github`)
 
 ```
 parseUsername(input) -> string | null
@@ -55,61 +57,62 @@ fetchStars(username, {fetchImpl, onProgress, signal, maxPages} = {})
   -> Promise<{items, complete, resetAt}>
 ```
 
-- `parseUsername` 接受 `name`、`@name`、`github.com/name`、`https://github.com/name?tab=stars`、
-  `https://github.com/stars/name`；其他域名或非法字符返回 `null`。
-  合法用户名：`/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/`。
-- `onProgress({page, totalPages, count})` 每拿到一页调用一次；`totalPages` 未知时为 `null`。
-- 抛出的错误带 `code`：`invalid-username`、`not-found`、`rate-limited`（带 `resetAt` 毫秒）、`network`、`server`。
-- 第 1 页就失败 → 抛错。第 2 页起失败（限流、网络、服务端）→ 返回已拿到的部分，`complete: false`，限流时带 `resetAt`。
-- 达到 `maxPages` 且还有下一页 → `complete: false`。
-- 取消（`signal`）时抛出 `name === 'AbortError'` 的错误，不返回部分结果。
+- `parseUsername` accepts `name`, `@name`, `github.com/name`, `https://github.com/name?tab=stars`, and `https://github.com/stars/name`; other domains or invalid characters return `null`.
+  Valid usernames match `/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/`.
+- `onProgress({page, totalPages, count})` is called once per page received; `totalPages` is `null` when unknown.
+- Thrown errors carry a `code`: `invalid-username`, `not-found`, `rate-limited` (with `resetAt` in milliseconds), `network`, `server`.
+- Failure on page 1 throws. Failure from page 2 onward (rate limit, network, server) returns the portion already fetched with `complete: false`, including `resetAt` when rate-limited.
+- Reaching `maxPages` while another page exists gives `complete: false`.
+- Cancellation (`signal`) throws an error with `name === 'AbortError'` and does not return partial results.
 
-### `lib/cache.js`（`StarStash.cache`）
+### `lib/cache.js` (`StarStash.cache`)
 
 ```
 create(storage, {maxUsers = 5} = {}) -> {
   get(username)          -> {username, data, savedAt, complete, resetAt} | null
   set(username, entry)   -> boolean        entry: {data, savedAt, complete, resetAt}
   remove(username)
-  list()                 -> [{username, savedAt, count}]  最近保存的在前
+  list()                 -> [{username, savedAt, count}]  most recently saved first
 }
 ```
 
-- `storage` 是 `localStorage` 形状的对象（`getItem/setItem/removeItem`），可能为 `null` 或每次调用都抛错；缓存失败不能影响页面使用。
-- 用户名不区分大小写。键名前缀 `starstash:v1:`。
-- 超过 `maxUsers` 或写入超出配额时，淘汰最久未保存的其他用户后重试；仍放不下返回 `false`。
-- 不保存以 `_` 开头的字段（页面会在 repo 上挂 `_blob` 搜索缓存）。
-- 读到损坏的 JSON 返回 `null` 并清掉该键。
+- `storage` is an object shaped like `localStorage` (`getItem/setItem/removeItem`); it may be `null` or throw on every call. Cache failures must not affect page usage.
+- Usernames are case-insensitive. Key prefix: `starstash:v1:`.
+- When `maxUsers` is exceeded or a write goes over quota, evict the least recently saved other user and retry; if it still does not fit, return `false`.
+- Fields starting with `_` are not stored (the page attaches `_blob` to repos as a search cache).
+- Corrupt JSON returns `null` and removes that key.
 
-## 页面
+## Page
 
-路由用 hash，任何静态托管都能用：
+Routing uses hashes so it works on any static host:
 
-- `#u=<username>`：某人的收藏
-- `#u=<username>&repo=<owner/name>`：同时打开详情抽屉
-- 没有 `u`：首页
+- `#u=<username>`: a user's stars
+- `#u=<username>&repo=<owner/name>`: also opens the detail drawer
+- No `u`: home page
 
-状态：
+States:
 
-| 状态 | 内容 |
+| State | Content |
 |---|---|
-| 首页 | 用户名输入框、示例账号（`ruanyf`、`yyx990803`、`antfu`）、最近看过（来自缓存）、限额和隐私说明 |
-| 加载中 | 「第 n / N 页 · 已获取 X 个」、取消按钮 |
-| 出错 | 按 `code` 给出说明；限流显示恢复时间；可重试或返回首页 |
-| 没有收藏 | 说明该用户没有公开收藏（或资料设为私密） |
-| 已加载 | 现有三栏界面；标题「<username> 的 Star 收藏」；刷新、换个用户 |
+| Home | Username input, example accounts (`ruanyf`, `yyx990803`, `antfu`), recently viewed (from cache), rate-limit and privacy notes |
+| Loading | "Page n / N · X fetched", cancel button |
+| Error | Explanation by `code`; rate limits show the reset time; retry or return home |
+| No stars | Explains that the user has no public stars (or has set their profile to private) |
+| Loaded | The existing three-column interface; heading "<username>'s Starred Repositories"; refresh and switch user |
 
-- 有缓存就直接渲染，不发请求。刷新失败时保留原有数据并提示。
-- `complete: false` 时显示「只加载了部分收藏」，限流时附恢复时间。
-- 切换用户时取消上一个请求，旧请求的结果不得覆盖新页面。
-- 切换用户可用浏览器后退键返回。
-- 页面上不出现任何写死的个人账号。
+- If cached data exists, render it directly without a request. If a refresh fails, keep the existing data and show a notice.
+- When `complete: false`, show "Only some stars were loaded", with the reset time when rate-limited.
+- Switching users cancels the previous request; results from an old request must not overwrite the new page.
+- The browser Back button returns when switching users.
+- No personal account is hardcoded in the page.
 
-## 不做（留给 V2）
+The page defaults to English and can be switched to Simplified Chinese with the toggle button on the page; the choice is stored in `localStorage` under `starstash-lang`. UI strings and switching are provided by `lib/i18n.js`.
 
-登录、私有仓库、写操作、云同步、超过限额后的断点续传。
-未认证限额决定了收藏超过约 6000 个的账号一次拉不完。
+## Out of scope (left for V2)
 
-## 被移除的部分
+Login, private repositories, write operations, cloud sync, and resume-after-partial-fetch beyond the rate limit.
+The unauthenticated rate limit means accounts with more than about 6,000 stars cannot be fetched in one pass.
 
-页面不再读取 `data/repos.js`，原来依赖 `gh` 的 `scripts/refresh.sh` 和 `scripts/build-data.mjs` 随之删除，分区规则迁到 `lib/classify.js`。需要找回时看首个提交。
+## Removed parts
+
+The page no longer reads `data/repos.js`. The former `scripts/refresh.sh` (which depended on `gh`) and `scripts/build-data.mjs` were removed along with it, and the category rules moved to `lib/classify.js`. To recover them, see the first commit.

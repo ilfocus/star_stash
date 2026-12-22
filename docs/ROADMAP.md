@@ -1,38 +1,39 @@
-# StarStash 路线图
+English | [简体中文](ROADMAP.zh-CN.md)
 
-定位：GitHub Stars 的管理和发现工具，而不只是展示自己收藏的静态网页。
+# StarStash Roadmap
 
-## V1.0 公开收藏浏览器（进行中）
+Positioning: a tool for managing and discovering GitHub stars, not just a static page that shows your own starred repositories.
 
-输入 GitHub 用户名即可使用，纯静态部署，没有后端成本。
+## V1.0 Public stars browser (in progress)
 
-- [ ] 输入用户名或 GitHub 主页链接
-- [ ] 自动获取公开收藏
-- [ ] 浏览器本地缓存
-- [ ] 自动分区、统计、搜索、筛选、排序
-- [ ] 分享某个用户的收藏页（链接）
+Works with any GitHub username, deploys as a purely static site, and has no backend cost.
 
-设计与接口见 [v1-design.md](v1-design.md)。
+- [ ] Enter a username or GitHub profile URL
+- [ ] Automatically fetch public stars
+- [ ] Browser-local caching
+- [ ] Automatic categories, statistics, search, filtering, and sorting
+- [ ] Share a user's stars page via link
 
-进入下一阶段的条件：V1 上线后确认有人在用，再投入后端。
+See [v1-design.md](v1-design.md) for the design and interfaces.
 
-## V2.0 个人收藏管理工具
+Condition for moving to the next phase: confirm people are using V1 after launch before investing in a backend.
 
-- GitHub 一键登录（身份认证交给 GitHub，不做账号密码系统）
-- 访问自己的私有仓库收藏
-- 自动同步最新收藏
-- 自定义分区和标签
-- 个人备注
-- 云端保存、跨设备同步
-- 在页面里收藏 / 取消收藏（需要写权限）
-- 检测已删除或失效的仓库
+## V2.0 Personal stars management tool
 
-需要后端和数据库。游客模式（V1 的全部能力）保留，登录只解锁管理功能。
-授权方式（OAuth App 或 GitHub App 用户授权）和所需权限范围，开工时按 GitHub 当时的文档核实。
+- One-click GitHub login (authentication handled by GitHub; no custom username/password system)
+- Access your own private repository stars
+- Automatically sync new stars
+- Custom categories and tags
+- Personal notes
+- Cloud storage and cross-device sync
+- Star / unstar from the page (requires write permission)
+- Detect deleted or unavailable repositories
 
-## V3.0 开源项目发现平台
+Requires a backend and database. Guest mode (all V1 capabilities) remains available; logging in only unlocks management features. Authorization method (OAuth App or GitHub App user authorization) and required scopes should be verified against GitHub's documentation at the time work starts.
 
-- 优秀开发者的收藏推荐
-- 多个开发者共同收藏的项目
-- 收藏趋势分析
-- 个性化项目推荐
+## V3.0 Open-source discovery platform
+
+- Curated recommendations from the stars of excellent developers
+- Repositories starred by multiple developers
+- Starring trend analysis
+- Personalized repository recommendations

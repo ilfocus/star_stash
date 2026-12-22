@@ -1,78 +1,83 @@
-# 星藏 StarStash
+English | [简体中文](README.zh-CN.md)
 
-输入任意 GitHub 用户名或主页链接，把对方的公开 Star 收藏整理成分区、语言和时间轴来浏览，点开任意项目看完整详情。纯静态、无后端、无构建步骤、无第三方依赖，沿用安静的纸张质感与深色模式。
+# StarStash
 
-名字取自 `git stash`：先把有用的项目藏起来，需要时再翻出来。界面参考 [HelloGitHub](https://hellogithub.com/) 的三栏信息结构。
+Enter any GitHub username or profile URL to browse that user's public stars by category, language, and timeline. Open any repository to see its full details. It is fully static—no backend, no build step, no third-party dependencies—and keeps the quiet paper texture and dark mode.
 
-![预览](preview.png)
+The name comes from `git stash`: stash useful projects away and pull them back out when you need them. The interface follows the three-column layout of [HelloGitHub](https://hellogithub.com/).
 
-## 打开
+![Preview](preview.png)
 
-直接双击 `index.html` 即可，也可以用 Makefile 起一个本地静态服务：
+## Open
+
+Double-click `index.html`, or use the Makefile to start a local static server:
 
 ```bash
-make dev        # 前台启动，Ctrl+C 停止
-make dev-bg     # 后台启动
-make stop       # 停止 4173 端口
-make open       # 打开浏览器
-make status     # 查看端口状态
+make dev        # start in the foreground; Ctrl+C to stop
+make dev-bg     # start in the background
+make stop       # stop the server on port 4173
+make open       # open in the browser
+make status     # check whether the port is in use
 ```
 
-默认端口 `4173`，换端口用 `make dev PORT=8080`。不想用 make 的话，等价命令是：
+The default port is `4173`; use `make dev PORT=8080` to change it. If you would rather not use make, the equivalent is:
 
 ```bash
 python3 -m http.server 4173
 # http://localhost:4173
 ```
 
-## 使用
+## Usage
 
-在首页输入 GitHub 用户名、`@username`、`github.com/username` 或个人主页链接，页面会拉取该用户的公开 Star 收藏。
+On the home page, enter a GitHub username, `@username`, `github.com/username`, or a profile URL. The page fetches that user's public stars.
 
-- 路由使用 hash：`#u=<username>` 是某个用户的收藏页，`#u=<username>&repo=<owner/name>` 会同时打开详情抽屉；可以直接分享链接，浏览器后退键可以返回上一个页面
-- **收藏分区**：按关键词自动分成英语学习、AI & LLM、开发工具、前端、后端、数据、独立开发、资源教程、生活趣味、安全、Apple 生态等分区（一个项目可属于多个分区）
-- **搜索**：`/` 聚焦，搜仓库名、作者、简介、Topics
-- **排序**：最近 Star / 星数最高 / 最近更新 / 最早 Star
-- **时间筛选**：近 7 天、30 天、一年
-- **详情抽屉**：完整简介、Topics、Stars / Forks / Issues、收藏时间、许可证、主页
-- **随机考古**：从当前筛选里随机翻一个项目
-- **深色模式**：记住你的选择
-- **刷新**：重新从 GitHub 拉取；失败时保留已加载的数据并提示
+- **Hash routing**: `#u=<username>` shows a user's stars, and `#u=<username>&repo=<owner/name>` also opens the detail drawer. Links can be shared directly, and the browser Back button returns to the previous view.
+- **Automatic categories**: repositories are grouped by keyword into categories such as English learning, AI & LLM, developer tools, frontend, backend, data, indie hacking, tutorials & resources, life & fun, security, and the Apple ecosystem. A repository can belong to more than one category.
+- **Search**: press `/` to focus the search box and search repository names, owners, descriptions, and topics.
+- **Sort**: recently starred, most stars, recently updated, or earliest starred.
+- **Time filter**: last 7 days, last 30 days, or last year.
+- **Detail drawer**: full description, topics, stars / forks / issues, starred date, license, and homepage.
+- **Random pick**: jump to a random repository from the current filters.
+- **Language**: the page defaults to English and can be switched to Simplified Chinese with the toggle button; the choice is stored in `localStorage` under `starstash-lang`.
+- **Dark mode**: remembers your choice.
+- **Refresh**: fetches fresh data from GitHub; if it fails, the loaded data is kept and a notice is shown.
 
-## 限额与隐私
+## Limits and privacy
 
-- 只调用 GitHub 公开接口，不需要登录，也不使用任何 token。
-- 未登录请求按 IP 限额每小时 60 次。页面优先读取浏览器本地缓存（`localStorage`），只有首次查看某个用户或点击「刷新」时才会请求，分页按顺序串行拉取。收藏超过约 6000 个的账号一次可能拉不完，页面会提示只加载了部分收藏；遇到限额会显示恢复时间。
-- 拉取到的数据只存在访问者自己的浏览器里，不会上传到其他服务器。刷新失败时保留已有数据；清除浏览器站点数据后需要重新拉取。
-- 页面只读公开收藏，不包含登录、私有仓库或任何写操作。
+- Only the public GitHub API is used. No login or token is required.
+- Unauthenticated requests are limited to 60 per hour per IP. The page reads from the browser cache (`localStorage`) first, and only requests data when a user is viewed for the first time or when "Refresh" is clicked. Pages are fetched serially. Accounts with more than about 6,000 stars may not finish in one pass; the page reports that only some stars were loaded and shows the reset time when rate-limited.
+- Fetched data stays in the visitor's own browser and is never uploaded to another server. If a refresh fails, existing data is kept. Clearing the browser's site data means the stars must be fetched again.
+- The page only reads public stars. There is no login, no private repository access, and no write operations.
 
-## 测试
+## Tests
 
 ```bash
 node --test tests/*.test.js
 ```
 
-也可以用 `make test`。
+You can also run `make test`.
 
-## 结构
+## Structure
 
 ```
-index.html             页面骨架与各状态视图
-styles.css             全部样式（纸张质感 / 深色模式 / 响应式）
-app.js                 路由、页面状态、筛选、排序、搜索、详情抽屉
-lib/classify.js        数据清洗、自动分区与统计
-lib/github.js          用户名解析、公开接口拉取、分页与限流处理
-lib/cache.js           浏览器本地缓存（localStorage）
-tests/                 单元测试（虚构数据）
-docs/v1-design.md      V1.0 设计与模块接口
-docs/ROADMAP.md        路线图
+index.html             Page shell and state views
+styles.css             All styles (paper texture / dark mode / responsive)
+app.js                 Routing, page state, filtering, sorting, search, detail drawer
+lib/classify.js        Data normalization, automatic categories, and statistics
+lib/github.js          Username parsing, public API fetching, pagination, and rate-limit handling
+lib/cache.js           Browser-local cache (localStorage)
+lib/i18n.js            UI strings and English/Chinese switching, shared by browser and Node
+tests/                 Unit tests (with fictional data)
+docs/v1-design.md      V1.0 design and module interfaces
+docs/ROADMAP.md        Roadmap
 ```
 
-## 想改的话
+## Making changes
 
-- **分区规则**：编辑 `lib/classify.js` 里 `GROUPS` 的关键词
-- **配色 / 字体**：`styles.css` 顶部的 CSS 变量
-- **每批加载数量**：`app.js` 里的 `BATCH = 60`
-- **后续计划**：见 [docs/ROADMAP.md](docs/ROADMAP.md)
+- **Category rules**: edit the keywords in `GROUPS` in `lib/classify.js`.
+- **Colors / fonts**: the CSS variables at the top of `styles.css`.
+- **Items per batch**: `BATCH = 60` in `app.js`.
+- **UI language**: the page defaults to English and offers a Chinese switch on the page; edit the strings in `lib/i18n.js`. The selection is stored in `localStorage` under `starstash-lang`.
+- **Future plans**: see [docs/ROADMAP.md](docs/ROADMAP.md).
 
-如果以后想放到 GitHub Pages，直接把整个目录推到仓库并开启 Pages 即可；`index.html` 用相对路径，无需构建步骤。
+To host on GitHub Pages later, push the whole directory to a repository and enable Pages; `index.html` uses relative paths, so no build step is needed.
