@@ -1,18 +1,7 @@
 (() => {
   'use strict';
 
-  const DATA = window.STARSTASH_DATA;
   const $ = (sel, root = document) => root.querySelector(sel);
-
-  if (!DATA) {
-    document.body.insertAdjacentHTML(
-      'afterbegin',
-      '<p style="padding:24px;font:14px sans-serif">数据文件 <code>data/repos.js</code> 没有加载成功，请先运行 <code>bash scripts/refresh.sh</code>。</p>',
-    );
-    return;
-  }
-
-  const { meta, repos } = DATA;
   const BATCH = 60;
 
   const nf = new Intl.NumberFormat('zh-CN');
@@ -62,9 +51,6 @@
     moon: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8.5 8.5 0 1010.5 10.5z"/></svg>',
   };
 
-  const groupMap = new Map(meta.groups.map((g) => [g.key, g]));
-  if (meta.otherCount) groupMap.set('other', { key: 'other', name: '其他', icon: 'other', count: meta.otherCount });
-
   // ---------- helpers ----------
 
   const escapeHTML = (value) =>
@@ -85,7 +71,7 @@
   }
 
   function repoUrl(repo) {
-    return `https://github.com/${repo.full_name.split('/').map(encodeURIComponent).join('/')}`;
+    return `https://github.com/${String(repo.full_name || '').split('/').map(encodeURIComponent).join('/')}`;
   }
 
   function withAvatarSize(url) {
@@ -99,16 +85,44 @@
     return nf.format(n);
   }
 
-  function fullDate(iso) {
-    if (!iso) return '—';
-    return new Date(iso)
+  function toTime(value) {
+    if (value == null || value === '') return NaN;
+    if (typeof value === 'number') return value;
+    const num = Number(value);
+    if (Number.isFinite(num)) return num;
+    return Date.parse(value);
+  }
+
+  function fullDate(value) {
+    const ms = toTime(value);
+    if (!Number.isFinite(ms)) return '—';
+    return new Date(ms)
       .toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' })
       .replace(/\//g, '-');
+  }
+
+  function formatReset(resetAt) {
+    const ms = toTime(resetAt);
+    if (!Number.isFinite(ms)) return '';
+    const date = new Date(ms);
+    const now = new Date();
+    const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    if (date.toDateString() === now.toDateString()) return time;
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`;
+  }
+
+  function resetPhrase(resetAt) {
+    const ms = toTime(resetAt);
+    if (!Number.isFinite(ms)) return '';
+    if (ms <= Date.now()) return 'GitHub 限额已恢复，可点「刷新」重试';
+    const when = formatReset(ms);
+    return when ? `GitHub 限额约在 ${when} 恢复` : '';
   }
 
   function relTime(iso) {
     if (!iso) return '';
     const diff = new Date(iso).getTime() - Date.now();
+    if (!Number.isFinite(diff)) return '';
     const abs = Math.abs(diff);
     const units = [
       ['year', 31536000000], ['month', 2592000000], ['week', 604800000],
@@ -128,17 +142,66 @@
     return `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[key] || ICONS.other}</svg>`;
   }
 
-  function tagName(key) {
-    return groupMap.get(key)?.name || key;
-  }
-
   function avatarMarkup(repo, size, extraClass = '') {
     const url = safeUrl(withAvatarSize(repo.avatar));
-    const fallback = escapeHTML(repo.name.slice(0, 1));
+    const fallback = escapeHTML(String(repo.name || '').slice(0, 1));
     return `<span class="${extraClass || 'avatar-wrap'}">
       <span class="avatar-fallback">${fallback}</span>
       ${url ? `<img src="${escapeAttr(url)}" alt="" width="${size}" height="${size}" loading="lazy" decoding="async" onerror="this.remove()">` : ''}
     </span>`;
+  }
+
+  // ---------- modules ----------
+
+  const StarStash = window.StarStash || {};
+  const classify = StarStash.classify;
+  const github = StarStash.github;
+  const cacheMod = StarStash.cache;
+  const modulesReady = !!(
+    classify && typeof classify.buildData === 'function' &&
+    github && typeof github.fetchStars === 'function' && typeof github.parseUsername === 'function' &&
+    cacheMod && typeof cacheMod.create === 'function'
+  );
+
+  let cache = null;
+  if (modulesReady) {
+    try {
+      let storage = null;
+      try { storage = window.localStorage; } catch {}
+      cache = cacheMod.create(storage, { maxUsers: 5 });
+    } catch {
+      cache = null;
+    }
+  }
+
+  function cacheGet(username) {
+    if (!cache) return null;
+    try { return cache.get(username); } catch { return null; }
+  }
+
+  function cacheSet(username, entry) {
+    if (!cache) return false;
+    try { return cache.set(username, entry); } catch { return false; }
+  }
+
+  function cacheList() {
+    if (!cache) return [];
+    try {
+      const items = cache.list();
+      return Array.isArray(items) ? items : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function parseUsernameSafe(raw) {
+    if (raw == null) return null;
+    const value = String(raw).trim();
+    if (!value) return null;
+    if (github && typeof github.parseUsername === 'function') {
+      try { return github.parseUsername(value); } catch { return null; }
+    }
+    return /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(value) ? value : null;
   }
 
   // ---------- state ----------
@@ -153,12 +216,24 @@
     rendered: 0,
   };
 
+  let meta = {};
+  let repos = [];
+  let groupMap = new Map();
   let filtered = [];
   let currentRepo = null;
   let lastFocus = null;
 
+  let currentView = 'home';
+  let current = { username: '', key: '', data: null, savedAt: null, complete: true, resetAt: null };
+  let errorState = { code: '', username: '', resetAt: null, key: '' };
+  let pendingRepo = '';
+  let requestToken = 0;
+  let activeAbort = null;
+  let loadingKey = '';
+
   // ---------- static UI ----------
 
+  const searchWrap = $('#searchWrap');
   const search = $('#search');
   const clearSearch = $('#clearSearch');
   const groupNav = $('#groupNav');
@@ -179,49 +254,528 @@
   const scrim = $('#scrim');
   const toastEl = $('#toast');
   const themeToggle = $('#themeToggle');
+  const topUserLink = $('#topUserLink');
+  const refreshBar = $('#refreshBar');
+  const refreshText = $('#refreshText');
+  const partialNotice = $('#partialNotice');
+  const partialText = $('#partialText');
+  const userForm = $('#userForm');
+  const usernameInput = $('#usernameInput');
+  const userFormError = $('#userFormError');
+
+  const VIEWS = {
+    home: $('#homeView'),
+    loading: $('#loadingView'),
+    error: $('#errorView'),
+    empty: $('#emptyView'),
+    loaded: $('#userView'),
+  };
+
+  function setView(name) {
+    currentView = name;
+    Object.keys(VIEWS).forEach((key) => {
+      VIEWS[key].hidden = key !== name;
+    });
+    document.body.dataset.view = name;
+    searchWrap.hidden = name !== 'loaded';
+    if (name !== 'loaded') topUserLink.hidden = true;
+  }
+
+  function safeReplaceHash(hash) {
+    const base = location.pathname + location.search;
+    const target = hash || base;
+    try {
+      history.replaceState(null, '', target);
+      return;
+    } catch {}
+    if (hash) {
+      try { location.hash = hash; } catch {}
+    }
+  }
+
+  function navigateHome({ replace = false } = {}) {
+    if (!location.hash) {
+      handleRoute();
+      return;
+    }
+    const base = location.pathname + location.search;
+    if (replace) {
+      try {
+        history.replaceState(null, '', base);
+        handleRoute();
+        return;
+      } catch {}
+      try {
+        history.replaceState(null, '', `${base}#/`);
+        handleRoute();
+        return;
+      } catch {}
+      location.hash = '/';
+      return;
+    }
+    try {
+      history.pushState(null, '', base);
+      handleRoute();
+    } catch {
+      location.hash = '/';
+    }
+  }
+
+  function goToUser(username) {
+    const target = `#u=${encodeURIComponent(username)}`;
+    const key = username.toLowerCase();
+    if (location.hash === target) {
+      if (currentView === 'loaded' && current.key === key) return;
+      if (currentView === 'loading' && loadingKey === key) return;
+      if (currentView === 'empty' && current.key === key) return;
+      if (currentView === 'error' && errorState.key === key) {
+        loadUser(username, { force: true });
+        return;
+      }
+      handleRoute();
+      return;
+    }
+    location.hash = target;
+  }
+
+  // ---------- route ----------
+
+  function parseRoute() {
+    const raw = location.hash.startsWith('#') ? location.hash.slice(1) : location.hash;
+    if (!raw) return { username: '', repo: '' };
+    try {
+      const params = new URLSearchParams(raw);
+      return {
+        username: (params.get('u') || '').trim(),
+        repo: (params.get('repo') || '').trim(),
+      };
+    } catch {
+      return { username: '', repo: '' };
+    }
+  }
+
+  function handleRoute() {
+    const route = parseRoute();
+
+    if (!route.username) {
+      cancelActiveRequest();
+      requestToken++;
+      closeDrawer({ updateHash: false, restoreFocus: false });
+      clearCurrent();
+      pendingRepo = '';
+      renderHome();
+      return;
+    }
+
+    const parsed = parseUsernameSafe(route.username);
+    if (!parsed) {
+      cancelActiveRequest();
+      requestToken++;
+      closeDrawer({ updateHash: false, restoreFocus: false });
+      clearCurrent();
+      pendingRepo = '';
+      showErrorView({
+        code: 'invalid-username',
+        username: String(route.username).slice(0, 80),
+        resetAt: null,
+      });
+      return;
+    }
+
+    const key = parsed.toLowerCase();
+    pendingRepo = route.repo || '';
+
+    if (currentView === 'loaded' && current.key === key) {
+      syncDrawerWithRoute(route.repo);
+      return;
+    }
+    if (currentView === 'loading' && loadingKey === key) {
+      return;
+    }
+    if (currentView === 'empty' && current.key === key) {
+      return;
+    }
+    if (currentView === 'error' && errorState.key === key) {
+      return;
+    }
+
+    loadUser(parsed, { force: false });
+  }
+
+  function syncDrawerWithRoute(repoName) {
+    if (!repoName) {
+      if (drawer.classList.contains('open')) {
+        closeDrawer({ updateHash: false, restoreFocus: false });
+      }
+      return;
+    }
+    const repo = findRepoByFullName(repoName);
+    if (!repo) return;
+    if (drawer.classList.contains('open') && currentRepo && currentRepo.id === repo.id) return;
+    openRepo(repo);
+  }
+
+  function findRepoByFullName(fullName) {
+    if (!fullName) return null;
+    const target = fullName.toLowerCase();
+    return repos.find((r) => String(r.full_name || '').toLowerCase() === target) || null;
+  }
+
+  function applyRepoFromRoute() {
+    const name = pendingRepo;
+    pendingRepo = '';
+    if (!name) return;
+    const repo = findRepoByFullName(name);
+    if (repo) {
+      openRepo(repo);
+    } else if (current.username) {
+      safeReplaceHash(`#u=${encodeURIComponent(current.username)}`);
+    }
+  }
+
+  // ---------- theme ----------
+
+  function applyTheme(theme, persist) {
+    document.documentElement.dataset.theme = theme;
+    themeToggle.innerHTML = theme === 'dark' ? SVG.sun : SVG.moon;
+    const label = theme === 'dark' ? '切换浅色模式' : '切换深色模式';
+    themeToggle.setAttribute('aria-label', label);
+    themeToggle.title = label;
+    if (persist) {
+      try { localStorage.setItem('starstash-theme', theme); } catch {}
+    }
+  }
+
+  const storedTheme = (() => {
+    try { return localStorage.getItem('starstash-theme'); } catch { return null; }
+  })();
+  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  applyTheme(storedTheme || systemTheme, false);
+
+  themeToggle.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(next, true);
+  });
+
+  if (!modulesReady) {
+    setView('error');
+    $('#errorTitle').textContent = '页面没有加载完整';
+    $('#errorText').textContent = '请确认 lib/classify.js、lib/github.js、lib/cache.js 与 app.js 一起加载成功。';
+    $('#retryBtn').hidden = true;
+    $('#errorHomeBtn').hidden = true;
+    return;
+  }
+
+  // ---------- toast / copy ----------
+
+  let toastTimer = null;
+
+  function toast(message) {
+    clearTimeout(toastTimer);
+    toastEl.textContent = message;
+    toastEl.hidden = false;
+    requestAnimationFrame(() => toastEl.classList.add('show'));
+    toastTimer = setTimeout(() => {
+      toastEl.classList.remove('show');
+      setTimeout(() => { toastEl.hidden = true; }, 200);
+    }, 2000);
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch {}
+      ta.remove();
+      return ok;
+    }
+  }
+
+  // ---------- view rendering ----------
+
+  function clearCurrent() {
+    current = { username: '', key: '', data: null, savedAt: null, complete: true, resetAt: null };
+    meta = {};
+    repos = [];
+    groupMap = new Map();
+    filtered = [];
+    loadingKey = '';
+  }
+
+  function renderHome() {
+    setView('home');
+    hideRefreshBar();
+    usernameInput.value = '';
+    userFormError.hidden = true;
+    userFormError.textContent = '';
+    document.title = '星藏 · 浏览 GitHub Star 收藏';
+    $('#footDate').textContent = '—';
+    renderRecent();
+  }
+
+  function renderRecent() {
+    const section = $('#recentSection');
+    const listEl = $('#recentList');
+    const items = cacheList().slice(0, 6);
+    if (!items.length) {
+      section.hidden = true;
+      listEl.innerHTML = '';
+      return;
+    }
+    section.hidden = false;
+    listEl.innerHTML = items
+      .map((item) => {
+        const name = String(item && item.username ? item.username : '');
+        if (!name) return '';
+        const count = Number(item.count);
+        const countText = Number.isFinite(count) ? nf.format(count) : '—';
+        const savedText = fullDate(item.savedAt);
+        return `<a class="recent-item" href="#u=${escapeAttr(encodeURIComponent(name))}">
+          <span class="recent-mark" aria-hidden="true">${escapeHTML(name.slice(0, 1).toUpperCase())}</span>
+          <span class="recent-main">
+            <span class="recent-name">${escapeHTML(name)}</span>
+            <span class="recent-meta">${escapeHTML(countText)} 个收藏${savedText !== '—' ? ` · ${escapeHTML(savedText)}` : ''}</span>
+          </span>
+          <span class="recent-arrow" aria-hidden="true">→</span>
+        </a>`;
+      })
+      .join('');
+  }
+
+  function renderEmpty(username) {
+    pendingRepo = '';
+    hideRefreshBar();
+    setView('empty');
+    $('#emptyTitle').textContent = `${username} 还没有公开收藏`;
+    $('#emptyText').textContent = `没有找到 ${username} 的公开 Star 收藏，也可能该用户的资料或收藏设为私密。`;
+    document.title = `${username} · 星藏`;
+  }
+
+  function showErrorView(info) {
+    hideRefreshBar();
+    const code = info.code || 'network';
+    const copy = describeError(info);
+    errorState = {
+      code,
+      username: info.username || '',
+      resetAt: info.resetAt || null,
+      key: String(info.username || '').toLowerCase(),
+    };
+    setView('error');
+    $('#errorTitle').textContent = copy.title;
+    $('#errorText').textContent = copy.text;
+    $('#retryBtn').hidden = code === 'invalid-username' || !info.username;
+    $('#errorHomeBtn').hidden = false;
+    document.title = '加载失败 · 星藏';
+  }
+
+  function describeError(info) {
+    const username = info.username || '';
+    switch (info.code) {
+      case 'invalid-username':
+        return {
+          title: '这个用户名不太对',
+          text: '请输入 GitHub 用户名、@用户名，或者 github.com 上的个人主页链接。',
+        };
+      case 'not-found':
+        return {
+          title: `找不到 ${username} 这个用户`,
+          text: '请检查拼写，或者确认这个 GitHub 账号存在且主页是公开的。',
+        };
+      case 'rate-limited': {
+        const resetMs = toTime(info.resetAt);
+        let text = '未登录的 GitHub API 每个 IP 每小时只能请求 60 次，需要等一段时间才能恢复。可以稍后重试。';
+        if (Number.isFinite(resetMs)) {
+          text = resetMs > Date.now()
+            ? `未登录的 GitHub API 每个 IP 每小时只能请求 60 次，当前限额约在 ${formatReset(resetMs)} 恢复。可以稍后重试。`
+            : '未登录的 GitHub API 每个 IP 每小时只能请求 60 次，限额可能已经恢复，可以重试。';
+        }
+        return { title: 'GitHub 接口限额已用完', text };
+      }
+      case 'network':
+        return {
+          title: '网络连接失败',
+          text: '没能连上 GitHub，检查一下网络后再试一次。',
+        };
+      case 'server':
+        return {
+          title: 'GitHub 服务暂时不可用',
+          text: 'GitHub 返回了错误响应，可能只是暂时的，稍等片刻再试。',
+        };
+      default:
+        return {
+          title: '加载失败了',
+          text: '出现了意外错误，请稍后再试。',
+        };
+    }
+  }
+
+  function summarizeError(info) {
+    switch (info.code) {
+      case 'not-found':
+        return '找不到该用户';
+      case 'rate-limited': {
+        const phrase = resetPhrase(info.resetAt);
+        return phrase ? `GitHub 限额已用完，${phrase}` : 'GitHub 限额已用完，请稍后再试';
+      }
+      case 'network':
+        return '网络请求失败';
+      case 'server':
+        return 'GitHub 服务异常';
+      case 'invalid-username':
+        return '用户名格式不对';
+      default:
+        return '请稍后再试';
+    }
+  }
+
+  function showLoadingView(username) {
+    loadingKey = username.toLowerCase();
+    hideRefreshBar();
+    setView('loading');
+    $('#loadingTitle').textContent = `正在获取 ${username} 的收藏`;
+    $('#loadingText').textContent = '第 1 页 · 已获取 0 个';
+    document.title = `正在加载 ${username} · 星藏`;
+  }
+
+  function updateLoadingProgress(progress) {
+    if (currentView !== 'loading') return;
+    const p = progress || {};
+    const page = Number(p.page) || 1;
+    const total = p.totalPages ? Number(p.totalPages) : null;
+    const count = Number(p.count) || 0;
+    const pageText = total ? `第 ${page} / ${total} 页` : `第 ${page} 页`;
+    $('#loadingText').textContent = `${pageText} · 已获取 ${nf.format(count)} 个`;
+  }
+
+  function showRefreshBar(username) {
+    refreshText.textContent = `正在刷新 ${username} 的收藏…`;
+    refreshBar.hidden = false;
+  }
+
+  function updateRefreshProgress(progress) {
+    if (refreshBar.hidden) return;
+    const p = progress || {};
+    const page = Number(p.page) || 1;
+    const total = p.totalPages ? Number(p.totalPages) : null;
+    const count = Number(p.count) || 0;
+    const pageText = total ? `第 ${page} / ${total} 页` : `第 ${page} 页`;
+    refreshText.textContent = `正在刷新 · ${pageText} · 已获取 ${nf.format(count)} 个`;
+  }
+
+  function hideRefreshBar() {
+    refreshBar.hidden = true;
+  }
+
+  function renderPartialNotice() {
+    if (current.complete === false) {
+      const resetMs = toTime(current.resetAt);
+      if (Number.isFinite(resetMs)) {
+        partialText.textContent = resetMs > Date.now()
+          ? `只加载了部分收藏 · GitHub 限额约在 ${formatReset(resetMs)} 恢复，稍后可点「刷新」重试。`
+          : '只加载了部分收藏 · GitHub 限额已恢复，可点「刷新」重试。';
+      } else {
+        partialText.textContent = '只加载了部分收藏 · 请求没有全部完成，稍后可点「刷新」重试。';
+      }
+      partialNotice.hidden = false;
+    } else {
+      partialNotice.hidden = true;
+      partialText.textContent = '';
+    }
+  }
+
+  function buildGroupMap() {
+    groupMap = new Map();
+    const groups = Array.isArray(meta.groups) ? meta.groups : [];
+    for (const g of groups) groupMap.set(g.key, g);
+    if (meta.otherCount) groupMap.set('other', { key: 'other', name: '其他', icon: 'other', count: meta.otherCount });
+  }
+
+  function resetUserState() {
+    state.group = 'all';
+    state.lang = 'all';
+    state.q = '';
+    state.sort = 'recent';
+    state.time = 'all';
+    state.shown = BATCH;
+    state.rendered = 0;
+    filtered = [];
+    search.value = '';
+    clearSearch.hidden = true;
+    timeFilter.value = 'all';
+    list.innerHTML = '';
+  }
 
   function renderHeaderStats() {
-    $('#headCount').textContent = nf.format(meta.count);
-    $('#statCount').textContent = nf.format(meta.count);
-    $('#statStars').textContent = compact(meta.totalStars);
-    $('#statLangs').textContent = meta.languages;
-    $('#statWeek').textContent = `+${meta.starredLast7d}`;
-    search.placeholder = `搜索 ${nf.format(meta.count)} 个收藏…`;
-    const snapshot = fullDate(meta.generatedAt);
+    const count = Number(meta.count ?? repos.length) || 0;
+    const totalStars = Number(meta.totalStars) || 0;
+    const languageCount = Number(meta.languages) || 0;
+    const week = Number(meta.starredLast7d) || 0;
+
+    $('#headUser').textContent = current.username;
+    $('#headCount').textContent = nf.format(count);
+    $('#statCount').textContent = nf.format(count);
+    $('#statStars').textContent = compact(totalStars);
+    $('#statLangs').textContent = nf.format(languageCount);
+    $('#statWeek').textContent = `+${week}`;
+    search.placeholder = `搜索 ${nf.format(count)} 个收藏…`;
+
+    const snapshot = fullDate(meta.generatedAt || current.savedAt);
     $('#snapshotDate').textContent = snapshot;
     $('#footDate').textContent = snapshot;
+
+    const ghUrl = `https://github.com/${encodeURIComponent(current.username)}?tab=stars`;
+    topUserLink.href = ghUrl;
+    topUserLink.innerHTML = `@${escapeHTML(current.username)} <span aria-hidden="true">↗</span>`;
+    topUserLink.hidden = false;
+
+    const aboutLink = $('#aboutGhLink');
+    aboutLink.href = ghUrl;
+    aboutLink.textContent = `去 GitHub 查看 @${current.username} 的 Star →`;
   }
 
   function renderGroupNav() {
+    const groups = Array.isArray(meta.groups) ? meta.groups : [];
+    const count = Number(meta.count ?? repos.length) || 0;
     const items = [
-      { key: 'all', name: '全部收藏', icon: 'all', count: meta.count },
-      ...meta.groups.filter((g) => g.count > 0),
+      { key: 'all', name: '全部收藏', icon: 'all', count },
+      ...groups.filter((g) => (Number(g.count) || 0) > 0),
     ];
     if (meta.otherCount) items.push({ key: 'other', name: '其他', icon: 'other', count: meta.otherCount });
 
     groupNav.innerHTML = items
       .map(
         (g) => `<button class="nav-item${state.group === g.key ? ' active' : ''}" data-group="${escapeAttr(g.key)}">
-          ${icon(g.icon)}<span class="nav-name">${escapeHTML(g.name)}</span><span class="count">${nf.format(g.count)}</span>
+          ${icon(g.icon)}<span class="nav-name">${escapeHTML(g.name)}</span><span class="count">${nf.format(Number(g.count) || 0)}</span>
         </button>`,
       )
       .join('');
   }
 
   function renderLangNav() {
+    const topLanguages = Array.isArray(meta.topLanguages) ? meta.topLanguages : [];
+    const count = Number(meta.count ?? repos.length) || 0;
     const items = [
-      { name: 'all', label: '全部语言', count: meta.count },
-      ...meta.topLanguages.map((l) => ({ name: l.name, label: l.name, count: l.count })),
+      { name: 'all', label: '全部语言', count },
+      ...topLanguages.map((l) => ({ name: l.name, label: l.name, count: l.count })),
     ];
     langNav.innerHTML = items
       .map((l) =>
         l.name === 'all'
           ? `<button class="nav-item${state.lang === 'all' ? ' active' : ''}" data-lang="all">
-              ${icon('language')}<span class="nav-name">全部语言</span><span class="count">${nf.format(l.count)}</span>
+              ${icon('language')}<span class="nav-name">全部语言</span><span class="count">${nf.format(Number(l.count) || 0)}</span>
             </button>`
           : `<button class="nav-item${state.lang === l.name ? ' active' : ''}" data-lang="${escapeAttr(l.name)}">
               <span class="lang-dot" style="--dot:${langColor(l.name)}"></span>
-              <span class="nav-name">${escapeHTML(l.label)}</span><span class="count">${nf.format(l.count)}</span>
+              <span class="nav-name">${escapeHTML(l.label)}</span><span class="count">${nf.format(Number(l.count) || 0)}</span>
             </button>`,
       )
       .join('');
@@ -256,6 +810,7 @@
     const map = new Map(months.map((m) => [m.key, m]));
     for (const r of repos) {
       const d = new Date(r.starred_at);
+      if (!Number.isFinite(d.getTime())) continue;
       const m = map.get(`${d.getFullYear()}-${d.getMonth()}`);
       if (m) m.count++;
     }
@@ -273,18 +828,202 @@
   }
 
   function renderLangBars() {
-    const max = meta.topLanguages[0]?.count || 1;
-    $('#langBars').innerHTML = meta.topLanguages
+    const topLanguages = Array.isArray(meta.topLanguages) ? meta.topLanguages : [];
+    const max = topLanguages[0]?.count || 1;
+    $('#langBars').innerHTML = topLanguages
       .slice(0, 6)
       .map(
         (l) => `<button class="lang-row" data-lang="${escapeAttr(l.name)}" title="筛选 ${escapeAttr(l.name)}">
           <span class="lang-dot" style="--dot:${langColor(l.name)}"></span>
           <span class="lang-name">${escapeHTML(l.name)}</span>
-          <span class="lang-count">${nf.format(l.count)}</span>
-          <span class="lang-bar"><i style="width:${((l.count / max) * 100).toFixed(1)}%"></i></span>
+          <span class="lang-count">${nf.format(Number(l.count) || 0)}</span>
+          <span class="lang-bar"><i style="width:${((Number(l.count) || 0) / max * 100).toFixed(1)}%"></i></span>
         </button>`,
       )
       .join('');
+  }
+
+  function renderLoaded({ preserveFilters = false } = {}) {
+    const data = current.data || {};
+    meta = data.meta || {};
+    repos = Array.isArray(data.repos) ? data.repos : [];
+    buildGroupMap();
+
+    if (!preserveFilters) {
+      resetUserState();
+    } else {
+      state.shown = BATCH;
+      state.rendered = 0;
+      list.innerHTML = '';
+      const groups = Array.isArray(meta.groups) ? meta.groups : [];
+      if (state.group !== 'all' && state.group !== 'other' && !groups.some((g) => g.key === state.group)) {
+        state.group = 'all';
+      }
+      const langs = Array.isArray(meta.topLanguages) ? meta.topLanguages : [];
+      if (state.lang !== 'all' && !langs.some((l) => l.name === state.lang)) {
+        state.lang = 'all';
+      }
+    }
+
+    hideRefreshBar();
+    setView('loaded');
+    document.title = `${current.username} 的 Star 收藏 · 星藏`;
+
+    renderHeaderStats();
+    renderGroupNav();
+    renderLangNav();
+    renderSortTabs();
+    renderRhythm();
+    renderLangBars();
+    renderPartialNotice();
+    applyFilters(true);
+  }
+
+  // ---------- loading / fetching ----------
+
+  function cancelActiveRequest() {
+    if (activeAbort) {
+      const abort = activeAbort;
+      activeAbort = null;
+      try { abort(); } catch {}
+    }
+  }
+
+  function loadUser(username, { force = false } = {}) {
+    const key = username.toLowerCase();
+
+    if (!force) {
+      const cached = cacheGet(username);
+      if (cached && cached.data) {
+        cancelActiveRequest();
+        requestToken++;
+        closeDrawer({ updateHash: false, restoreFocus: false });
+        const display = cached.username || username;
+        current = {
+          username: display,
+          key,
+          data: cached.data,
+          savedAt: cached.savedAt ?? null,
+          complete: cached.complete !== false,
+          resetAt: cached.resetAt || null,
+        };
+        const cachedRepos = Array.isArray(cached.data.repos) ? cached.data.repos : [];
+        if (!cachedRepos.length) {
+          renderEmpty(display);
+        } else {
+          renderLoaded();
+          applyRepoFromRoute();
+        }
+        return;
+      }
+    }
+
+    beginFetch(username, { refresh: false });
+  }
+
+  function beginFetch(username, { refresh = false } = {}) {
+    const key = username.toLowerCase();
+    cancelActiveRequest();
+    const token = ++requestToken;
+    const previous = refresh ? { ...current } : null;
+
+    if (!refresh) {
+      closeDrawer({ updateHash: false, restoreFocus: false });
+      clearCurrent();
+      current = { username, key, data: null, savedAt: null, complete: true, resetAt: null };
+      showLoadingView(username);
+    } else {
+      showRefreshBar(username);
+    }
+
+    const controller = new AbortController();
+    activeAbort = () => controller.abort();
+
+    Promise.resolve()
+      .then(() => github.fetchStars(username, {
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (token !== requestToken) return;
+          if (refresh) updateRefreshProgress(progress);
+          else updateLoadingProgress(progress);
+        },
+      }))
+      .then((result) => {
+        if (token !== requestToken) return;
+        activeAbort = null;
+
+        let data;
+        try {
+          data = classify.buildData((result && result.items) || []);
+        } catch {
+          const err = new Error('classify failed');
+          err.code = 'server';
+          throw err;
+        }
+
+        const savedAt = Date.now();
+        const complete = !result || result.complete !== false;
+        const resetAt = (result && result.resetAt) || null;
+
+        cacheSet(username, { data, savedAt, complete, resetAt });
+
+        current = {
+          username,
+          key,
+          data,
+          savedAt,
+          complete,
+          resetAt,
+        };
+
+        hideRefreshBar();
+        const builtRepos = Array.isArray(data.repos) ? data.repos : [];
+        if (!builtRepos.length) {
+          renderEmpty(username);
+          return;
+        }
+        renderLoaded({ preserveFilters: refresh });
+        applyRepoFromRoute();
+      })
+      .catch((err) => {
+        if (token !== requestToken) return;
+        activeAbort = null;
+        if (err && err.name === 'AbortError') return;
+
+        const info = {
+          code: (err && err.code) || 'network',
+          resetAt: (err && err.resetAt) || null,
+          username,
+        };
+        hideRefreshBar();
+
+        if (refresh && previous && previous.data) {
+          current = previous;
+          toast(`刷新失败：${summarizeError(info)}`);
+        } else {
+          showErrorView(info);
+        }
+      });
+  }
+
+  function cancelLoading() {
+    if (currentView !== 'loading') return;
+    requestToken++;
+    cancelActiveRequest();
+    navigateHome({ replace: true });
+  }
+
+  function cancelRefresh() {
+    if (refreshBar.hidden) return;
+    requestToken++;
+    cancelActiveRequest();
+    hideRefreshBar();
+    toast('已取消刷新');
+  }
+
+  function refreshLoaded() {
+    if (currentView !== 'loaded' || !current.key) return;
+    beginFetch(current.username, { refresh: true });
   }
 
   // ---------- filtering ----------
@@ -295,7 +1034,7 @@
 
   function blob(repo) {
     if (!repo._blob) {
-      repo._blob = `${repo.full_name} ${repo.description} ${repo.topics.join(' ')} ${repo.language} ${repo.owner}`.toLowerCase();
+      repo._blob = `${repo.full_name || ''} ${repo.description || ''} ${(repo.topics || []).join(' ')} ${repo.language || ''} ${repo.owner || ''}`.toLowerCase();
     }
     return repo._blob;
   }
@@ -305,7 +1044,7 @@
     const cutoff = cutoffTime();
 
     let arr = repos.filter((r) => {
-      if (state.group !== 'all' && !r.tags.includes(state.group)) return false;
+      if (state.group !== 'all' && !(r.tags || []).includes(state.group)) return false;
       if (state.lang !== 'all' && r.language !== state.lang) return false;
       if (cutoff && new Date(r.starred_at).getTime() < cutoff) return false;
       if (q && !blob(r).includes(q)) return false;
@@ -333,6 +1072,10 @@
     return state.group !== 'all' || state.lang !== 'all' || !!state.q || state.time !== 'all';
   }
 
+  function tagName(key) {
+    return groupMap.get(key)?.name || key;
+  }
+
   // ---------- list ----------
 
   function repoEl(repo) {
@@ -343,7 +1086,7 @@
     el.setAttribute('role', 'button');
     el.setAttribute('aria-label', `查看 ${repo.full_name} 的详情`);
 
-    const topics = repo.topics.slice(0, 3);
+    const topics = (repo.topics || []).slice(0, 3);
     const metaBits = [];
 
     if (repo.language) {
@@ -363,7 +1106,7 @@
 
     el.innerHTML = `
       <span class="avatar-wrap">
-        <span class="avatar-fallback">${escapeHTML(repo.name.slice(0, 1))}</span>
+        <span class="avatar-fallback">${escapeHTML(String(repo.name || '').slice(0, 1))}</span>
         ${avatar ? `<img src="${escapeAttr(avatar)}" alt="" width="50" height="50" loading="lazy" decoding="async" onerror="this.remove()">` : ''}
       </span>
       <div class="repo-main">
@@ -445,13 +1188,15 @@
   let drawerHideTimer = null;
 
   function openRepo(repo, trigger) {
+    if (drawer.classList.contains('open') && currentRepo && currentRepo.id === repo.id) return;
+
     currentRepo = repo;
     lastFocus = trigger || document.activeElement;
 
     const homepage = safeUrl(repo.homepage);
     const ghUrl = repoUrl(repo);
-    const tags = repo.tags.map((t) => tagName(t));
-    const topics = repo.topics;
+    const tags = (repo.tags || []).map((t) => tagName(t));
+    const topics = repo.topics || [];
 
     let homepageHost = '';
     if (homepage) {
@@ -478,9 +1223,9 @@
       </div>
 
       <div class="dw-grid">
-        <div class="dw-cell"><b>${compact(repo.stars)}</b><span>STARS</span></div>
-        <div class="dw-cell"><b>${compact(repo.forks)}</b><span>FORKS</span></div>
-        <div class="dw-cell"><b>${compact(repo.issues)}</b><span>ISSUES</span></div>
+        <div class="dw-cell"><b>${compact(Number(repo.stars) || 0)}</b><span>STARS</span></div>
+        <div class="dw-cell"><b>${compact(Number(repo.forks) || 0)}</b><span>FORKS</span></div>
+        <div class="dw-cell"><b>${compact(Number(repo.issues) || 0)}</b><span>ISSUES</span></div>
         <div class="dw-cell"><b>${repo.language ? escapeHTML(repo.language) : '—'}</b><span>LANGUAGE</span></div>
       </div>
 
@@ -507,14 +1252,14 @@
     document.body.style.overflow = 'hidden';
     drawer.scrollTop = 0;
 
-    try {
-      history.replaceState(null, '', `#repo=${encodeURIComponent(repo.full_name)}`);
-    } catch {}
+    if (current.username) {
+      safeReplaceHash(`#u=${encodeURIComponent(current.username)}&repo=${encodeURIComponent(repo.full_name)}`);
+    }
 
     requestAnimationFrame(() => drawerClose.focus({ preventScroll: true }));
   }
 
-  function closeDrawer() {
+  function closeDrawer({ updateHash = true, restoreFocus = true } = {}) {
     if (!drawer.classList.contains('open')) return;
     drawer.classList.remove('open');
     scrim.classList.remove('open');
@@ -522,15 +1267,19 @@
     document.body.style.overflow = '';
     currentRepo = null;
 
-    try {
-      history.replaceState(null, '', location.pathname + location.search);
-    } catch {}
+    if (updateHash) {
+      if (current.username) {
+        safeReplaceHash(`#u=${encodeURIComponent(current.username)}`);
+      } else {
+        safeReplaceHash('');
+      }
+    }
 
     drawerHideTimer = setTimeout(() => {
       drawerBody.innerHTML = '';
     }, 280);
 
-    if (lastFocus && typeof lastFocus.focus === 'function') {
+    if (restoreFocus && lastFocus && typeof lastFocus.focus === 'function') {
       lastFocus.focus({ preventScroll: true });
     }
     lastFocus = null;
@@ -552,59 +1301,70 @@
     }
   }
 
-  // ---------- theme ----------
-
-  function applyTheme(theme, persist) {
-    document.documentElement.dataset.theme = theme;
-    themeToggle.innerHTML = theme === 'dark' ? SVG.sun : SVG.moon;
-    const label = theme === 'dark' ? '切换浅色模式' : '切换深色模式';
-    themeToggle.setAttribute('aria-label', label);
-    themeToggle.title = label;
-    if (persist) {
-      try { localStorage.setItem('starstash-theme', theme); } catch {}
-    }
-  }
-
-  const storedTheme = (() => {
-    try { return localStorage.getItem('starstash-theme'); } catch { return null; }
-  })();
-  const systemTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-  applyTheme(storedTheme || systemTheme, false);
-
-  // ---------- toast / copy ----------
-
-  let toastTimer = null;
-
-  function toast(message) {
-    clearTimeout(toastTimer);
-    toastEl.textContent = message;
-    toastEl.hidden = false;
-    requestAnimationFrame(() => toastEl.classList.add('show'));
-    toastTimer = setTimeout(() => {
-      toastEl.classList.remove('show');
-      setTimeout(() => { toastEl.hidden = true; }, 200);
-    }, 1800);
-  }
-
-  async function copyText(text) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      let ok = false;
-      try { ok = document.execCommand('copy'); } catch {}
-      ta.remove();
-      return ok;
-    }
-  }
-
   // ---------- events ----------
+
+  userForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const raw = usernameInput.value.trim();
+    if (!raw) {
+      userFormError.textContent = '请输入 GitHub 用户名或主页链接。';
+      userFormError.hidden = false;
+      usernameInput.focus();
+      return;
+    }
+    const parsed = parseUsernameSafe(raw);
+    if (!parsed) {
+      userFormError.textContent = '这不像有效的 GitHub 用户名或主页链接。';
+      userFormError.hidden = false;
+      usernameInput.focus();
+      return;
+    }
+    userFormError.hidden = true;
+    goToUser(parsed);
+  });
+
+  usernameInput.addEventListener('input', () => {
+    if (!userFormError.hidden) userFormError.hidden = true;
+  });
+
+  $('#homeView').addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-example]');
+    if (!btn) return;
+    const name = btn.dataset.example;
+    if (!name) return;
+    usernameInput.value = name;
+    userFormError.hidden = true;
+    goToUser(name);
+  });
+
+  $('#cancelBtn').addEventListener('click', cancelLoading);
+  $('#refreshCancelBtn').addEventListener('click', cancelRefresh);
+  $('#refreshBtn').addEventListener('click', refreshLoaded);
+  $('#switchUserBtn').addEventListener('click', () => navigateHome());
+  $('#retryBtn').addEventListener('click', () => {
+    if (!errorState.username) return;
+    const parsed = parseUsernameSafe(errorState.username);
+    if (parsed) loadUser(parsed, { force: true });
+    else navigateHome();
+  });
+  $('#errorHomeBtn').addEventListener('click', () => navigateHome());
+  $('#emptyRefreshBtn').addEventListener('click', () => {
+    if (!current.username) return;
+    loadUser(current.username, { force: true });
+  });
+  $('#emptyHomeBtn').addEventListener('click', () => navigateHome());
+
+  $('#skipLink').addEventListener('click', (event) => {
+    event.preventDefault();
+    if (currentView === 'loaded') {
+      list.focus({ preventScroll: true });
+      listPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (currentView === 'home') {
+      usernameInput.focus();
+    } else {
+      $('#main').focus({ preventScroll: true });
+    }
+  });
 
   groupNav.addEventListener('click', (event) => {
     const item = event.target.closest('[data-group]');
@@ -676,8 +1436,8 @@
     if (repo) openRepo(repo, el);
   });
 
-  drawerClose.addEventListener('click', closeDrawer);
-  scrim.addEventListener('click', closeDrawer);
+  drawerClose.addEventListener('click', () => closeDrawer());
+  scrim.addEventListener('click', () => closeDrawer());
   drawer.addEventListener('keydown', trapFocus);
   drawerBody.addEventListener('click', async (event) => {
     if (!event.target.closest('[data-copy]')) return;
@@ -703,11 +1463,6 @@
     applyFilters(true);
   });
 
-  themeToggle.addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    applyTheme(next, true);
-  });
-
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       if (drawer.classList.contains('open')) {
@@ -727,45 +1482,24 @@
       return;
     }
 
-    const typing = document.activeElement &&
-      (document.activeElement.tagName === 'INPUT' ||
-        document.activeElement.tagName === 'TEXTAREA' ||
-        document.activeElement.tagName === 'SELECT' ||
-        document.activeElement.isContentEditable);
+    const active = document.activeElement;
+    const typing = active &&
+      (active.tagName === 'INPUT' ||
+        active.tagName === 'TEXTAREA' ||
+        active.tagName === 'SELECT' ||
+        active.isContentEditable);
 
-    if (event.key === '/' && !typing) {
+    if (event.key === '/' && !typing && currentView === 'loaded' && !drawer.classList.contains('open')) {
       event.preventDefault();
       search.focus();
       search.select();
     }
   });
 
-  window.addEventListener('popstate', () => {
-    const repo = repoFromHash();
-    if (repo) openRepo(repo);
-    else closeDrawer();
-  });
-
-  function repoFromHash() {
-    const match = location.hash.match(/^#repo=(.+)$/);
-    if (!match) return null;
-    let fullName = '';
-    try { fullName = decodeURIComponent(match[1]); } catch { return null; }
-    return repos.find((r) => r.full_name === fullName) || null;
-  }
+  window.addEventListener('popstate', handleRoute);
+  window.addEventListener('hashchange', handleRoute);
 
   // ---------- boot ----------
 
-  renderHeaderStats();
-  renderGroupNav();
-  renderLangNav();
-  renderSortTabs();
-  renderRhythm();
-  renderLangBars();
-  applyFilters(true);
-
-  const deepLinked = repoFromHash();
-  if (deepLinked) {
-    setTimeout(() => openRepo(deepLinked), 260);
-  }
+  handleRoute();
 })();

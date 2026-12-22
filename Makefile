@@ -3,7 +3,7 @@ PORT ?= 4173
 PYTHON ?= python3
 URL := http://localhost:$(PORT)
 
-.PHONY: help dev dev-bg stop refresh open status
+.PHONY: help dev dev-bg stop test open status
 
 help:
 	@echo "星藏 StarStash"
@@ -11,7 +11,7 @@ help:
 	@echo "  make dev       本地预览（前台运行，Ctrl+C 停止）"
 	@echo "  make dev-bg    后台预览"
 	@echo "  make stop      停止 $(PORT) 端口上的服务"
-	@echo "  make refresh   重新拉取 GitHub Star 并重建数据"
+	@echo "  make test      运行单元测试"
 	@echo "  make open      在浏览器打开 $(URL)"
 	@echo "  make status    查看 $(PORT) 端口状态"
 	@echo ""
@@ -43,8 +43,8 @@ stop:
 		echo "端口 $(PORT) 没有在运行"; \
 	fi
 
-refresh:
-	@bash scripts/refresh.sh
+test:
+	@node --test tests/*.test.js
 
 open:
 	@open $(URL)
