@@ -45,9 +45,9 @@ buildData(items, {now} = {})   -> {meta, repos}
 ```
 
 - `items`：接口返回的 `{starred_at, repo}` 数组（多页已拼平）。
-- 行为与原 `scripts/build-data.mjs` 一致：按 `repo.id` 去重、关键词分区、按 `starred_at` 倒序、同样的字段。
+- 行为与原 `scripts/build-data.mjs` 一致：按 `repo.id` 去重、按加权关键词给每个仓库分配唯一主分类（名称/full_name 3、topics 3、language 2、描述 1；同分先比命中关键词数，再按 `GROUPS` 顺序）、按 `starred_at` 倒序、同样的字段。
 - `repo.private === true` 的条目直接丢弃。
-- `meta`：`generatedAt, count, totalStars, languages, topLanguages, starredLast7d, starredLast30d, groups, otherCount, topics`；时间相关值以 `now`（毫秒，默认 `Date.now()`）为基准。
+- `meta`：`classifierVersion, generatedAt, count, totalStars, languages, topLanguages, starredLast7d, starredLast30d, groups, otherCount, topics`；各分区计数只统计主分类，因此加总等于 `count`；时间相关值以 `now`（毫秒，默认 `Date.now()`）为基准。
 
 ### `lib/github.js`（`StarStash.github`）
 

@@ -45,9 +45,9 @@ buildData(items, {now} = {})   -> {meta, repos}
 ```
 
 - `items`: the array of `{starred_at, repo}` returned by the API (with pages already flattened).
-- Same behavior as the former `scripts/build-data.mjs`: deduplicate by `repo.id`, assign categories by keyword, sort by `starred_at` descending, and keep the same fields.
+- Same behavior as the former `scripts/build-data.mjs`: deduplicate by `repo.id`, assign one primary category per repository using weighted keyword matches (name/full_name 3, topics 3, language 2, description 1; ties break by hit count, then `GROUPS` order), sort by `starred_at` descending, and keep the same fields.
 - Entries with `repo.private === true` are dropped.
-- `meta`: `generatedAt, count, totalStars, languages, topLanguages, starredLast7d, starredLast30d, groups, otherCount, topics`; time-relative values are based on `now` (milliseconds, defaulting to `Date.now()`).
+- `meta`: `classifierVersion, generatedAt, count, totalStars, languages, topLanguages, starredLast7d, starredLast30d, groups, otherCount, topics`; group counts use primary categories only, so they sum to `count`; time-relative values are based on `now` (milliseconds, defaulting to `Date.now()`).
 
 ### `lib/github.js` (`StarStash.github`)
 

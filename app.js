@@ -223,6 +223,38 @@
     }
   }
 
+  // Re-run the classifier on cached data when the category rules change, so
+  // users keep their fetched stars without spending GitHub API quota.
+  function reclassifyCachedData(data) {
+    if (!data || !Array.isArray(data.repos)) return data;
+    const meta = data.meta || {};
+    if (meta.classifierVersion === classify.CLASSIFIER_VERSION) return data;
+
+    const items = data.repos.map((r) => ({
+      starred_at: r.starred_at,
+      repo: {
+        id: r.id,
+        name: r.name,
+        full_name: r.full_name,
+        owner: { login: r.owner, avatar_url: r.avatar },
+        description: r.description,
+        homepage: r.homepage,
+        language: r.language,
+        topics: r.topics,
+        stargazers_count: r.stars,
+        forks_count: r.forks,
+        open_issues_count: r.issues,
+        archived: r.archived,
+        license: r.license ? { spdx_id: r.license } : null,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+        pushed_at: r.pushed_at,
+      },
+    }));
+    const generated = Date.parse(meta.generatedAt);
+    return classify.buildData(items, Number.isFinite(generated) ? { now: generated } : {});
+  }
+
   function parseUsernameSafe(raw) {
     if (raw == null) return null;
     const value = String(raw).trim();
@@ -1043,15 +1075,30 @@
         requestToken++;
         closeDrawer({ updateHash: false, restoreFocus: false });
         const display = cached.username || username;
+        let data = cached.data;
+        try {
+          const migrated = reclassifyCachedData(data);
+          if (migrated !== data) {
+            data = migrated;
+            cacheSet(username, {
+              data,
+              savedAt: cached.savedAt,
+              complete: cached.complete !== false,
+              resetAt: cached.resetAt || null,
+            });
+          }
+        } catch {
+          data = cached.data;
+        }
         current = {
           username: display,
           key,
-          data: cached.data,
+          data: data,
           savedAt: cached.savedAt ?? null,
           complete: cached.complete !== false,
           resetAt: cached.resetAt || null,
         };
-        const cachedRepos = Array.isArray(cached.data.repos) ? cached.data.repos : [];
+        const cachedRepos = Array.isArray(data.repos) ? data.repos : [];
         if (!cachedRepos.length) {
           renderEmpty(display);
         } else {

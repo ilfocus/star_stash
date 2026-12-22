@@ -36,6 +36,7 @@ test('module exposes GROUPS and buildData', () => {
   assert.equal(typeof classify, 'object');
   assert.ok(Array.isArray(classify.GROUPS));
   assert.equal(typeof classify.buildData, 'function');
+  assert.equal(classify.CLASSIFIER_VERSION, 2);
   assert.equal(classify.GROUPS.length, 11);
   assert.deepEqual(
     classify.GROUPS.map((g) => g.key),
@@ -111,7 +112,8 @@ test('maps repo fields like the old build script', () => {
   assert.equal(r.updated_at, '2021-01-01T00:00:00Z');
   assert.equal(r.pushed_at, '2022-01-01T00:00:00Z');
   assert.equal(r.starred_at, '2026-02-03T04:05:06Z');
-  assert.deepEqual(r.tags, ['devtools', 'frontend']);
+  // react（frontend）和 cli（devtools）同分，按 GROUPS 顺序取靠前的 devtools
+  assert.deepEqual(r.tags, ['devtools']);
 });
 
 test('defaults missing numeric/optional fields and keeps license spdx', () => {
@@ -170,7 +172,7 @@ test('short ascii keywords use word boundaries; CJK uses substring', () => {
   assert.ok(!byId.get(6).includes('apple'));
 });
 
-test('classifies on name, full_name, description, topics and language; multiple groups in order', () => {
+test('assigns one primary category from name, full_name, description, topics and language', () => {
   const items = [
     makeItem(1, {
       name: 'chat-ui',
@@ -181,7 +183,45 @@ test('classifies on name, full_name, description, topics and language; multiple 
     }),
   ];
   const { repos } = classify.buildData(items, { now: 0 });
-  assert.deepEqual(repos[0].tags, ['ai', 'frontend']);
+  assert.deepEqual(repos[0].tags, ['frontend']);
+});
+
+test('prefers strong topic/name signals over incidental description mentions', () => {
+  const item = makeItem(1, {
+    name: 'ios-design-art-director',
+    full_name: 'tester/ios-design-art-director',
+    description: 'Design and UI critique for iPhone apps',
+    language: '',
+    topics: ['swiftui'],
+  });
+  const { repos } = classify.buildData([item], { now: 0 });
+  // frontend 仅在 description 命中 design/ui，apple 命中 name/topic/description
+  assert.deepEqual(repos[0].tags, ['apple']);
+});
+
+test('pinky-like multi-signal repo gets a single highest-scoring category', () => {
+  const item = makeItem(1, {
+    name: 'pinky',
+    full_name: 'DIYgod/pinky',
+    description: 'Let AI use your iPhone or Android phone: any MCP agent from macOS, Windows or Linux',
+    language: 'Go',
+    topics: ['ai-agent', 'claude-code', 'ios', 'iphone', 'mcp', 'mcp-server', 'phone-automation'],
+  });
+  const { meta, repos } = classify.buildData([item], { now: 0 });
+  assert.deepEqual(repos[0].tags, ['ai']);
+  const counts = meta.groups.map((g) => g.count);
+  assert.equal(counts.reduce((a, b) => a + b, 0) + meta.otherCount, meta.count);
+});
+
+test('metas group counts sum to repository count', () => {
+  const items = [
+    makeItem(1, { topics: ['react', 'cli'] }),
+    makeItem(2, { language: 'Go', topics: ['docker'] }),
+    makeItem(3, { name: 'bare-thing', description: '', language: null, topics: [] }),
+  ];
+  const { meta } = classify.buildData(items, { now: 0 });
+  const counts = meta.groups.map((g) => g.count);
+  assert.equal(counts.reduce((a, b) => a + b, 0) + meta.otherCount, meta.count);
 });
 
 test('sorts repos by starred_at descending', () => {
@@ -206,6 +246,7 @@ test('builds meta statistics with now as reference time', () => {
     makeItem(5, { language: 'Rust', stargazers_count: 7, topics: [] }, iso(now - 7 * day)),
   ];
   const { meta } = classify.buildData(items, { now });
+  assert.equal(meta.classifierVersion, classify.CLASSIFIER_VERSION);
   assert.equal(meta.generatedAt, '2026-06-01T00:00:00.000Z');
   assert.equal(meta.count, 5);
   assert.equal(meta.totalStars, 192);
@@ -220,10 +261,11 @@ test('builds meta statistics with now as reference time', () => {
   assert.equal(meta.groups.length, 11);
   const counts = Object.fromEntries(meta.groups.map((g) => [g.key, g.count]));
   assert.equal(counts.frontend, 2);
-  assert.equal(counts.devtools, 1);
+  assert.equal(counts.devtools, 0);
   assert.equal(counts.backend, 1);
   assert.equal(counts.ai, 0);
   assert.equal(meta.otherCount, 2);
+  assert.equal(counts.frontend + counts.backend + meta.otherCount, meta.count);
   assert.equal(meta.topics[0].name, 'react');
   assert.equal(meta.topics[0].count, 2);
 });

@@ -32,7 +32,7 @@ python3 -m http.server 4173
 On the home page, enter a GitHub username, `@username`, `github.com/username`, or a profile URL. The page fetches that user's public stars.
 
 - **Hash routing**: `#u=<username>` shows a user's stars, and `#u=<username>&repo=<owner/name>` also opens the detail drawer. Links can be shared directly, and the browser Back button returns to the previous view.
-- **Automatic categories**: repositories are grouped by keyword into categories such as English learning, AI & LLM, developer tools, frontend, backend, data, indie hacking, tutorials & resources, life & fun, security, and the Apple ecosystem. A repository can belong to more than one category.
+- **Automatic categories**: repositories are grouped by keyword into categories such as English learning, AI & LLM, developer tools, frontend, backend, data, indie hacking, tutorials & resources, life & fun, security, and the Apple ecosystem. Each repository belongs to a single primary category, chosen by weighted keyword signals (name/topics > language > description).
 - **Search**: press `/` to focus the search box and search repository names, owners, descriptions, and topics.
 - **Sort**: recently starred, most stars, recently updated, or earliest starred.
 - **Time filter**: last 7 days, last 30 days, or last year.
